@@ -19,7 +19,7 @@ Object.defineProperties(sel,{
   value:{get:()=>selected,set(v){selected=hasOption(v)?String(v):''}}
 });
 const nodes={'#payment-form':f,'#payment-dialog':{showModal(){opened++},close(){}},
-  '#payment-action-context':el(),'#payment-error':el(),'#payment-dialog-title':el()};
+  '#payment-action-context':el(),'#payment-stay-notice':el(),'#payment-error':el(),'#payment-dialog-title':el()};
 const box={
   console,Intl,Date,URLSearchParams,AbortController,setTimeout(){},clearTimeout(){},window:{},
   document:{querySelector:s=>nodes[s]||el(),querySelectorAll:()=>[]},location:{hash:'',search:'',pathname:'/'},
@@ -172,6 +172,32 @@ async function run(){
     assert.equal(box.actionPaidAmount(rent),0);
     S.payments.push({id:505,tenancy_id:908,amount:60,notes:'ACTION_ID:54'});
     assert.equal(box.actionPaidAmount(rent),60);
+  });
+  check('Same tenant and dates in different rooms stay distinguishable without creating reminders',()=>{
+    const notice=nodes['#payment-stay-notice'];
+    S.rooms.push({id:12,property_id:1,room_no:4});
+    S.tenants.push({id:703,name:'Another guest'});
+    const first={...base,id:911,tenant_id:703,check_in:'2031-03-01',check_out:'2031-03-08'};
+    const second={...first,id:912,room_id:12,status:'historical'};
+    S.tenancies.push(first,second,{...first,id:913,notes:'ADMIN_VOID:1'},
+      {...first,id:914,room_id:22},{...first,id:915,tenant_id:702});
+    box.openPayment();
+    assert.equal(selected,'');
+    assert(hasOption(911)&&hasOption(912)&&options.includes('#911')&&options.includes('#912'));
+    assert(!hasOption(913)&&!hasOption(914));
+    sel.value='911';sel.onchange();
+    assert.match(notice.textContent,/Selected #911.*#912/);
+    assert.doesNotMatch(notice.textContent,/#91[345]/);
+    sel.value='912';sel.onchange();
+    assert.match(notice.textContent,/Selected #912.*#911/);
+    assert.equal(f.elements.payment_action_id.value,'');
+    assert.equal(f.elements.period_start.value,first.check_in);
+    assert.equal(Number(f.elements.amount.value),280);
+    sel.value='902';sel.onchange();
+    assert.equal(notice.textContent,'');
+    first.notes=second.notes='BOOKING_GROUP:split-test';
+    box.openPayment(911);
+    assert.equal(notice.textContent,'');
   });
   const before=writes.length;
   const current=S.tenancies.find(t=>t.id===906);

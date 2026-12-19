@@ -229,6 +229,7 @@ dialog{border:0;border-radius:18px;padding:0;width:min(780px,calc(100vw - 30px))
   <input type="hidden" name="payment_action_id" value="">
   <input type="hidden" name="idempotency_key" value="">
   <div id="payment-action-context" class="note hidden" style="margin-top:12px"></div>
+  <div id="payment-stay-notice" class="note hidden" role="status"></div>
   <div class="form-grid" style="margin-top:14px">
     <label>Tenancy<select name="tenancy_id" required></select></label>
     <label>Amount<input name="amount" type="number" step="0.01" required></label>
@@ -5030,13 +5031,24 @@ function isPaymentEntryTenancy(t){
 function paymentEntryOptions({linkedTenancyId=null}={}){
   const rows=scopedTenancies().filter(isPaymentEntryTenancy)
     .filter(t=>linkedTenancyId==null||Number(t.id)===Number(linkedTenancyId))
-    .sort((a,b)=>Number(tenancyKind(a)==='historical')-Number(tenancyKind(b)==='historical')
-      ||String(tenantBy(a.tenant_id)?.name||'').localeCompare(String(tenantBy(b.tenant_id)?.name||''))||Number(b.id)-Number(a.id));
+    .map(t=>({t,name:String(tenantBy(t.tenant_id)?.name||'Tenant'),past:tenancyKind(t)==='historical'}))
+    .sort((a,b)=>Number(a.past)-Number(b.past)||a.name.localeCompare(b.name)||Number(b.t.id)-Number(a.t.id));
   const placeholder=linkedTenancyId==null?'<option value="">Select tenancy</option>':'';
-  return placeholder+rows.map(t=>{
-    const label=String(tenantBy(t.tenant_id)?.name||'Tenant')+' · '+roomLabel(t.room_id)+' · '+(t.check_in||'—')+' → '+(stayEndDate(t)||'ongoing')+(tenancyKind(t)==='historical'?' (past stay)':'');
+  return placeholder+rows.map(({t,name,past})=>{
+    const label=`${name} · ${roomLabel(t.room_id)} · #${t.id} · ${t.check_in||'—'} → ${stayEndDate(t)||'ongoing'}${past?' (past stay)':''}`;
     return `<option value="${t.id}">${esc(label)}</option>`;
   }).join('');
+}
+function showPaymentStayNotice(t){
+  const notice=$('#payment-stay-notice');
+  const group=bookingGroupId(t);
+  const others=t?.tenant_id?tenantStaysOnProperty(t.tenant_id).filter(x=>
+    Number(x.id)!==Number(t.id)&&isPaymentEntryTenancy(x)&&(!group||bookingGroupId(x)!==group)
+    &&rangesEffectivelyIdentical(x.check_in,stayEndDate(x),t.check_in,stayEndDate(t))):[];
+  const labels=others.map(x=>`#${x.id} (${roomLabel(x.room_id)})`).join(', ');
+  notice.textContent=others.length
+    ?`Selected #${t.id} (${roomLabel(t.room_id)}). This tenant also has a stay for the same dates at ${labels}. Check the room and payment history before saving.`:'';
+  notice.classList.toggle('hidden',!others.length);
 }
 function paymentEntryActionError(a,t){
   if(!a)return 'Payment Action not found. Refresh and try again.';
@@ -5068,6 +5080,7 @@ function openPayment(tenancyId,actionId){
   syncPaymentCurrencyFromMethod(f,{force:true});
   const t=state.tenancies.find(x=>Number(x.id)===Number(f.elements.tenancy_id.value));
   applyPaymentPeriodDefaults(f,t,{force:true,fillAmount:true});
+  showPaymentStayNotice(t);
   const ctx=$('#payment-action-context');
   if(a&&t){
     const rem=actionRemainingAmount(a);
@@ -5087,6 +5100,7 @@ function openPayment(tenancyId,actionId){
   f.elements.tenancy_id.onchange=hasAction?null:()=>{
     const tt=state.tenancies.find(x=>Number(x.id)===Number(f.elements.tenancy_id.value));
     applyPaymentPeriodDefaults(f,tt,{force:true,fillAmount:true});
+    showPaymentStayNotice(tt);
   };
   $('#payment-dialog').showModal();
 }
@@ -5115,6 +5129,7 @@ function openEditPayment(id){
   f.elements.payment_action_id.value='';
   f.elements.idempotency_key.value='';
   $('#payment-action-context').classList.add('hidden');
+  showPaymentStayNotice(null);
   $('#payment-dialog-title').textContent='Edit Payment';
   $('#payment-error').classList.add('hidden');
   f.elements.tenancy_id.onchange=null;

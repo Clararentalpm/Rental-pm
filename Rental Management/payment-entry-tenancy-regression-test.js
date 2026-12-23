@@ -199,6 +199,45 @@ async function run(){
     box.openPayment(911);
     assert.equal(notice.textContent,'');
   });
+  const rolling={...base,id:921,tenant_id:703,check_in:'2031-04-13',check_out:null,
+    payment_cycle_weeks:2,rent_period:'week',rent_amount:190};
+  S.tenancies.push(rolling);
+  S.payments.push({id:520,tenancy_id:921,amount:380,status:'paid',period_start:'2031-04-13',period_end:'2031-04-26'},
+    {id:521,tenancy_id:921,amount:380,status:'paid',period_start:'2031-04-27',period_end:'2031-05-10'});
+  check('An ongoing weekly short stay remains current and pre-fills the next unpaid cycle',()=>{
+    assert.equal(box.tenancyKind(rolling),'current');
+    assert.equal(box.rentState(rolling),'paid');
+    assert.equal(box.nextRentDue(rolling),'2031-05-11');
+    assert(!box.scopedPaymentActions().some(a=>a.tenancy_id===921));
+    box.openPayment(921);
+    assert.equal(Number(f.elements.amount.value),380);
+    assert.equal(f.elements.period_start.value,'2031-05-11');
+    assert.equal(f.elements.period_end.value,'2031-05-24');
+  });
+  check('The next cycle creates a virtual reminder only when due and clears on payment',()=>{
+    const day=box.today;
+    box.today=()=>'2031-05-11';
+    const reminder=box.scopedPaymentActions().find(a=>a.tenancy_id===921);
+    assert(reminder?.virtual);
+    box.openPayment(921,reminder.id);
+    assert.equal(selected,'921');
+    assert.equal(Number(f.elements.amount.value),380);
+    assert.equal(f.elements.period_start.value,'2031-05-11');
+    assert.equal(f.elements.period_end.value,'2031-05-24');
+    box.today=()=>'2031-05-12';
+    assert(box.displayPaymentActions('overdue').some(a=>a.tenancy_id===921));
+    S.payments.push({id:522,tenancy_id:921,amount:380,status:'paid',period_start:'2031-05-11',period_end:'2031-05-24'});
+    assert.equal(box.nextRentDue(rolling),'2031-05-25');
+    assert(!box.scopedPaymentActions().some(a=>a.tenancy_id===921));
+    box.today=day;
+  });
+  check('Fixed, grouped, total, nightly and overridden short stays keep one-off billing',()=>{
+    for(const change of [{check_out:'2031-05-10'},{confirmed_until:'2031-05-24'},
+      {rent_period:'total'},{rent_period:'night'},{notes:'RENT_OVERRIDE:390'},
+      {notes:'BOOKING_GROUP:group-test'},{payment_cycle_weeks:null},{rent_period:null}]){
+      assert.equal(box.isOneOffStay({...rolling,...change}),true);
+    }
+  });
   const before=writes.length;
   const current=S.tenancies.find(t=>t.id===906);
   const virtual=box.virtualPaymentAction(current);

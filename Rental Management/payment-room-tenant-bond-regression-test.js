@@ -147,6 +147,55 @@ assert('Past filter excludes unlinked',!S.bonds.filter(b=>sandbox.bondStayFilter
 assert('retained unlinked bond preserved',Number(S.bonds.find(b=>b.id===806).forfeited_amount)===25&&Number(S.bonds.find(b=>b.id===806).remaining_amount)===50);
 assert('refunded unlinked bond preserved',Number(S.bonds.find(b=>b.id===807).refund_amount)===60);
 
+// One uninterrupted short stay, recorded in two rows. The ledger still owns the original link.
+{
+  const first={...S.tenancies[0],id:610,tenancy_type:'short_term',check_in:'2026-09-24',check_out:'2026-10-08'};
+  const next={...first,id:611,check_in:first.check_out,check_out:null,confirmed_until:null,payment_cycle_weeks:2};
+  const held={...S.bonds[0],tenancy_id:first.id,original_currency:'CNY'};
+  S.tenants=[{id:1,name:'Rolling Guest'},{id:2,name:'Rolling Guest'}];
+  S.tenancies=[first,next];
+  S.bonds=[held];
+  const snapshot=()=>JSON.stringify([S.tenancies,S.bonds,S.payments]);
+  const before=snapshot();
+  const profile=sandbox.tenantsPage(), register=sandbox.bondsPage();
+  assert('only the ongoing profile appears with its own edit target',profile.includes('Current (1)')&&profile.includes('Past (0)')&&profile.includes('edit-tenancy" data-tenancy="611"'));
+  assert('held bond appears exactly once in Current',register.includes('Current (1)')&&register.includes('Past (0)')&&(register.match(/data-bond-kind="current"/g)||[]).length===1);
+  assert('current bond shows tenant and both stay IDs',register.includes('Rolling Guest')&&register.includes('#610')&&register.includes('#611'));
+  assert('no refund watch from the prior segment alone',!sandbox.bondsOnRefundWatch(7).length);
+  S.tenantFilter=S.bondFilter='past';
+  assert('no duplicate profile or bond in Past',!sandbox.tenantsPage().includes('Rolling Guest')&&!sandbox.bondsPage().includes('Rolling Guest'));
+  const totals=sandbox.openBondTotalsByCurrency();
+  assert('original bond counted once in its own currency',totals.CNY===400&&totals.AUD===0);
+  assert('rendering leaves stays, bond link, and payments intact',snapshot()===before&&sandbox.bondForTenancy(610)===held&&!sandbox.bondForTenancy(611));
+  S.tenancies=[first,{...next,check_out:'2026-10-19'}];
+  assert('watch follows an actual upcoming checkout',sandbox.bondsOnRefundWatch(7)[0]?.id===held.id);
+
+  for(const [reason,patch] of [
+    ['gap',{check_in:'2026-10-09'}],['different room',{room_id:14}],['different property',{room_id:21}],
+    ['same name, different tenant',{tenant_id:2}],['cancelled',{status:'cancelled'}],['void',{notes:'ADMIN_VOID:1'}],
+    ['already ended',{check_out:'2026-10-12'}],['future',{check_in:'2026-11-01'}]
+  ]){
+    S.tenancies=[first,{...next,...patch}];
+    assert('prior bond stays Past for '+reason,sandbox.bondStayFilterKind(held)==='past');
+  }
+  S.tenancies=[first,next,{...next,id:612}];
+  assert('ambiguous successors cannot promote a bond',sandbox.bondStayFilterKind(held)==='past');
+  S.tenancies=[first,next,{...first,id:612}];
+  assert('ambiguous earlier stays do not promote a bond',sandbox.bondStayFilterKind(held)==='past');
+  S.tenancies=[first,{...next,check_out:'2026-10-12'},{...next,id:612,check_in:'2026-10-12'}];
+  assert('two consecutive renewals still show only one held bond',sandbox.bondStayFilterKind(held)==='current'&&sandbox.displayBondForStay(S.tenancies[2])===held);
+  S.tenancies=[first,next];
+  assert('unreceived bond stays with the original stay',sandbox.bondStayFilterKind({...held,received:false})==='past');
+  assert('separate booking deposit is not a rental bond',sandbox.bondStayFilterKind({...held,bond_type:'booking_deposit'})==='past');
+  S.bonds=[held,{...held,id:811,tenancy_id:next.id}];
+  assert('separate successor bond keeps original in Past',sandbox.bondStayFilterKind(held)==='past'&&sandbox.bondStayFilterKind(S.bonds[1])==='current');
+  for(const closed of [{refunded:true,refund_amount:400},{forfeited_amount:400}]){
+    S.bonds=[{...held,...closed,remaining_amount:0}];
+    assert('settled bond stays Past after '+(closed.refunded?'refund':'retention'),sandbox.bondStayFilterKind(S.bonds[0])==='past');
+  }
+  seed();
+}
+
 // Payments: missing period; edit date/amount/period; idempotency; delete
 assert('payment without covered period present',S.payments.some(p=>Number(p.id)===502&&!p.period_start&&!p.period_end));
 const beforeSum=S.payments.reduce((a,p)=>a+Number(p.amount||0),0);

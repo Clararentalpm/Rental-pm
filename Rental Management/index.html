@@ -1749,7 +1749,14 @@ function isOneOffStay(t){
   if(!t)return false;
   const u=normalizeRateUnit(t.rent_period);
   if(['night','total'].includes(u))return true;
-  if(String(t.tenancy_type||'')==='short_term')return true;
+  if(String(t.tenancy_type||'')==='short_term'){
+    // A continuing weekly rental can have a payment cycle without a checkout date.
+    // Keep fixed stays, grouped bookings and explicit total prices on the one-off path.
+    const recurring=isOngoingStay(t)&&!!t.rent_period&&u==='week'
+      &&[1,2,4].includes(Number(t.payment_cycle_weeks))
+      &&!bookingGroupId(t)&&!t.booking_group&&parseRentMeta(t.notes).override==null;
+    return !recurring;
+  }
   if(String(t.tenancy_type||'')==='long_term')return false;
   if(['week','fortnight','four_weeks'].includes(u))return false;
   const nights=stayNights(t);

@@ -1291,7 +1291,7 @@ function bondsOnRefundWatch(horizonDays=7,propertyId=state.propertyId){
   const horizon=addDays(today(),horizonDays);
   return openBondsForProperty(propertyId).filter(b=>{
     if(bondForfeited(b)>0&&bondRemaining(b)<=0)return false;
-    const ten=(state.tenancies||[]).find(x=>Number(x.id)===Number(b.tenancy_id));
+    const ten=bondDisplayStay(b);
     if(!ten||isOperationallyClosed(ten))return false;
     const d=effectiveOccupancyEnd(ten);
     return !!(d&&d<=horizon);
@@ -3355,9 +3355,13 @@ function denyUnauthorisedAccess(message){
   showAuth(message||'Your account is signed in but is not authorised for Rental PM. Ask an authorised account holder to invite you from Staff Access.','');
 }
 
-let availabilityRequest=0;
+let stayViewRequest=0;
+function renderFreshPage(){
+  if(['availability','tenants','bonds'].includes(state.page))return refreshStayView();
+  render();
+}
 async function loadAll(){
-  ++availabilityRequest;
+  const request=++stayViewRequest;
   $('#sync').textContent='Syncing…';
   const req=[
     select('properties','select=*&order=id'),
@@ -3417,7 +3421,9 @@ async function loadAll(){
   // Carindale R3/R4: display SoT is roomIsEnsuite / roomBathroomTypeDisplay — NO auto PATCH on load.
   // Persist stored flags only via supabase_carindale_ensuite_rooms_fix.sql (manual).
   renderChrome();
-  if(state.page==='availability')await refreshAvailability();
+  // A newer tab read can finish before a slower full sync. Recheck the active view.
+  if(request!==stayViewRequest)await renderFreshPage();
+  else if(state.page==='availability')await refreshAvailability();
   else render();
   $('#sync').textContent=errs.length?`Partial sync (${errs.length})`:'Synced';
 }
@@ -3448,8 +3454,7 @@ function renderChrome(){
     state.paymentFilterTo='';
     state.actionFilter='open';
     renderChrome();
-    if(state.page==='availability')return refreshAvailability();
-    render();
+    return renderFreshPage();
   });
   const ap=$('#add-property-tab');if(ap)ap.onclick=()=>openAddProperty();
 }
@@ -3458,8 +3463,7 @@ function setPage(p){
  const names={overview:'Overview',tenants:'Tenants',viewings:'Inspections',rooms:'Room Profiles',availability:'Availability',payments:'Payments',income:'Income',bonds:'Bond & Refund',pricing:'Price History',staff:'Staff Access',history:'History'};
  $('#title').textContent=names[p]||'Rental PM';
  $$('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));
- if(p==='availability')return refreshAvailability();
- render();
+ return renderFreshPage();
 }
 
 
@@ -3717,9 +3721,9 @@ function tenancyTable(rows,showActions=false){
   if(!rows.length)return'<div class="empty">No records in this view.</div>';
   return `<div class="table-wrap"><table><thead><tr><th>Tenant</th><th>Room</th><th>Type</th><th>Check-in</th><th>Check-out</th><th>Rent</th><th>Next due</th><th>Bond</th><th>Status</th>${showActions?'<th>Actions</th>':''}</tr></thead><tbody>
   ${rows.sort((a,b)=>(a.check_in||'').localeCompare(b.check_in||'')).map(t=>{
-    const b=bondForTenancy(t.id),due=nextRentDue(t),rs=rentState(t);
+    const b=displayBondForStay(t),due=nextRentDue(t),rs=rentState(t);
     const dueNote=rs==='overdue'?`<div class="danger-text small">Overdue ${overdueDays(t)} day${overdueDays(t)===1?'':'s'}</div>`:rs==='due today'?'<div class="small" style="color:var(--red);font-weight:800">Due today</div>':rs==='due soon'?'<div class="small" style="color:var(--amber)">Due soon</div>':rs==='awaiting payment'?'<div class="small" style="color:var(--amber)">Awaiting payment</div>':rs==='unpaid'?'<div class="danger-text small">Unpaid</div>':rs==='paid'?'<div class="small" style="color:var(--green)">Paid</div>':'';
-    return `<tr><td><b>${esc(tenantBy(t.tenant_id)?.name||'Tenant')}</b><div class="muted small">${esc(t.notes||'')}</div></td><td>${esc(roomLabel(t.room_id))}</td><td>${esc((t.tenancy_type||'').replace('_',' '))}</td><td>${fmtDate(t.check_in)}${t.check_in_time?`<div class="muted small">${esc(t.check_in_time.slice(0,5))}</div>`:''}</td><td>${fmtDate(t.check_out||t.confirmed_until)}</td><td>${formatRentalRate(t)}<div class="muted small">${isOneOffStay(t)?'one-off stay':(t.payment_cycle_weeks?`every ${t.payment_cycle_weeks} wk`:'')}</div></td><td>${due?fmtDate(due):'—'}${dueNote}</td><td>${b?`${money(bondRemaining(b),b.original_currency==='CNY'?'CNY':'AUD')} remaining<div class="muted small">${esc(bondDepositStatus(b))}</div>`:'—'}</td><td>${badge(isCancelledOrNoShow(t)?normalizeBookingStatus(t):tenancyKind(t))}${isCancelledOrNoShow(t)?`<div class="muted small">${esc(bookingStatusLabel(t))}</div>`:''}</td>${showActions?`<td>${canEdit()?`<div class="tenant-actions"><button class="btn ghost edit-tenant" data-tenant="${t.tenant_id}">Edit tenant</button><button class="btn ghost edit-tenancy" data-tenancy="${t.id}">Edit stay</button><button class="btn ghost delete-stay-row" data-tenancy="${t.id}">Delete stay</button>${!isCancelledOrNoShow(t)&&!isAdminVoided(t)?`<button class="btn ghost cancel-booking-row" data-tenancy="${t.id}">Cancel booking</button>`:''}</div>`:'—'}</td>`:''}</tr>`;
+    return `<tr><td><b>${esc(tenantBy(t.tenant_id)?.name||'Tenant')}</b><div class="muted small">${esc(t.notes||'')}</div></td><td>${esc(roomLabel(t.room_id))}</td><td>${esc((t.tenancy_type||'').replace('_',' '))}</td><td>${fmtDate(t.check_in)}${t.check_in_time?`<div class="muted small">${esc(t.check_in_time.slice(0,5))}</div>`:''}</td><td>${fmtDate(t.check_out||t.confirmed_until)}</td><td>${formatRentalRate(t)}<div class="muted small">${isOneOffStay(t)?'one-off stay':(t.payment_cycle_weeks?`every ${t.payment_cycle_weeks} wk`:'')}</div></td><td>${due?fmtDate(due):'—'}${dueNote}</td><td>${b?`${money(bondRemaining(b),b.original_currency==='CNY'?'CNY':'AUD')} remaining<div class="muted small">${esc(bondDepositStatus(b))}${bondOriginLabel(b,t)}</div>`:'—'}</td><td>${badge(isCancelledOrNoShow(t)?normalizeBookingStatus(t):tenancyKind(t))}${isCancelledOrNoShow(t)?`<div class="muted small">${esc(bookingStatusLabel(t))}</div>`:''}</td>${showActions?`<td>${canEdit()?`<div class="tenant-actions"><button class="btn ghost edit-tenant" data-tenant="${t.tenant_id}">Edit tenant</button><button class="btn ghost edit-tenancy" data-tenancy="${t.id}">Edit stay</button><button class="btn ghost delete-stay-row" data-tenancy="${t.id}">Delete stay</button>${!isCancelledOrNoShow(t)&&!isAdminVoided(t)?`<button class="btn ghost cancel-booking-row" data-tenancy="${t.id}">Cancel booking</button>`:''}</div>`:'—'}</td>`:''}</tr>`;
   }).join('')}
   </tbody></table></div>`;
 }
@@ -3753,7 +3757,7 @@ function tenantsPage(){
   <div class="tenant-tools"><input id="tenant-search" class="search-input" placeholder="Search tenant, contact, room, stay type or notes on this property…" value="${esc(state.tenantSearch||'')}"><div class="view-switch">${['all','current','upcoming','past'].map(x=>`<button class="${filter===x?'active':''}" data-tfilter="${x}">${tabLabel(x)}</button>`).join('')}</div></div>
   <div class="table-wrap"><table><thead><tr><th>Name</th><th>Contact</th><th>Current / Latest Room</th><th>Stay Type</th><th>Rent</th><th>Status</th><th>Actions</th></tr></thead><tbody>
   ${rows.map(({tenant,stay,p,r,kind,journey,segments,currentSeg})=>{
-    const b=stay?bondForTenancy(stay.id):null;
+    const b=displayBondForStay(stay);
     const ev=(state.bookingEvents||[]).filter(e=>Number(e.tenancy_id)===Number(stay?.id)).slice(0,3);
     const statusLbl=stay&&isCancelledOrNoShow(stay)?bookingStatusLabel(stay):(kind==='historical'?'historical':kind);
     const overallStart=stay?bookingOverallStart(stay):null;
@@ -3770,7 +3774,7 @@ function tenantsPage(){
       ? `${esc(p?.name||'—')}<div class="muted small">${kind==='current'&&curRoom?`Current: ${esc(curRoom)} · `:''}${esc(bookingSegments(stay).filter(x=>!isCancelledOrNoShow(x)).map(s=>roomShortName(roomBy(s.room_id))).filter((v,i,a)=>a.indexOf(v)===i).join(' → '))}</div>`
       : `${esc(p?.name||'—')}${r?` · ${esc(roomShortName(r))}`:''}<div class="muted small">${esc(stay?.sleeping_location||'')}</div>`;
     const contact=esc(tenant.contact_method||'—');
-    return `<tr data-tenant-search="${esc([tenant.name,tenant.notes,tenant.contact_method,p?.name,r?roomShortName(r):'',stay?.tenancy_type,stay?.sleeping_location,stay?.notes,statusLbl,journey].map(v=>String(v??'').toLowerCase()).join(' '))}"><td><b>${esc(tenant.name)}</b><div class="muted small">${esc(displayCleanNotes(tenant.notes)||'')}</div><div class="muted small">${esc(staySummary)}</div>${segLines}${stay?.cancellation_reason||depositTreatment(stay)?`<div class="muted small">Cancel: ${esc(stay.cancellation_reason||depositTreatment(stay))}</div>`:''}${b?`<div class="muted small">Deposit ${money(b.amount,b.original_currency==='CNY'?'CNY':'AUD')} · ${esc(bondDepositStatus(b))}</div>`:''}${ev.length?`<div class="muted small">${ev.map(x=>esc(x.event_type)).join(' · ')}</div>`:''}</td><td>${contact}</td><td>${roomCell}</td><td>${stayType}</td><td>${stay?formatRentalRate(stay):'—'}${stay&&!isOneOffStay(stay)&&stay.payment_cycle_weeks?`<div class="muted small">every ${esc(stay.payment_cycle_weeks)} wk</div>`:''}${stay&&bookingGroupId(stay)?`<div class="muted small">${esc(bookingGroupBreakdown(stay).label)}</div>`:''}${stay&&isCancelledOrNoShow(stay)&&rentTreatment(stay)!=='keep_due'?`<div class="muted small">Rent not payable</div>`:''}</td><td>${stay?badge(statusLbl):'—'}</td><td>${canEdit()?`<div class="tenant-actions"><button class="btn ghost edit-tenant" data-tenant="${tenant.id}">Edit tenant</button>${stay?`<button class="btn ghost edit-tenancy" data-tenancy="${stay.id}">Edit stay</button><button class="btn ghost delete-stay-row" data-tenancy="${stay.id}">Delete stay</button>`:''}${stay&&!isCancelledOrNoShow(stay)&&!isAdminVoided(stay)?`<button class="btn ghost cancel-booking-row" data-tenancy="${stay.id}">Cancel booking</button>`:''}</div>`:'—'}</td></tr>`;
+    return `<tr data-tenant-search="${esc([tenant.name,tenant.notes,tenant.contact_method,p?.name,r?roomShortName(r):'',stay?.tenancy_type,stay?.sleeping_location,stay?.notes,statusLbl,journey].map(v=>String(v??'').toLowerCase()).join(' '))}"><td><b>${esc(tenant.name)}</b><div class="muted small">${esc(displayCleanNotes(tenant.notes)||'')}</div><div class="muted small">${esc(staySummary)}</div>${segLines}${stay?.cancellation_reason||depositTreatment(stay)?`<div class="muted small">Cancel: ${esc(stay.cancellation_reason||depositTreatment(stay))}</div>`:''}${b?`<div class="muted small">Deposit ${money(b.amount,b.original_currency==='CNY'?'CNY':'AUD')} · ${esc(bondDepositStatus(b))}${bondOriginLabel(b,stay)}</div>`:''}${ev.length?`<div class="muted small">${ev.map(x=>esc(x.event_type)).join(' · ')}</div>`:''}</td><td>${contact}</td><td>${roomCell}</td><td>${stayType}</td><td>${stay?formatRentalRate(stay):'—'}${stay&&!isOneOffStay(stay)&&stay.payment_cycle_weeks?`<div class="muted small">every ${esc(stay.payment_cycle_weeks)} wk</div>`:''}${stay&&bookingGroupId(stay)?`<div class="muted small">${esc(bookingGroupBreakdown(stay).label)}</div>`:''}${stay&&isCancelledOrNoShow(stay)&&rentTreatment(stay)!=='keep_due'?`<div class="muted small">Rent not payable</div>`:''}</td><td>${stay?badge(statusLbl):'—'}</td><td>${canEdit()?`<div class="tenant-actions"><button class="btn ghost edit-tenant" data-tenant="${tenant.id}">Edit tenant</button>${stay?`<button class="btn ghost edit-tenancy" data-tenancy="${stay.id}">Edit stay</button><button class="btn ghost delete-stay-row" data-tenancy="${stay.id}">Delete stay</button>`:''}${stay&&!isCancelledOrNoShow(stay)&&!isAdminVoided(stay)?`<button class="btn ghost cancel-booking-row" data-tenancy="${stay.id}">Cancel booking</button>`:''}</div>`:'—'}</td></tr>`;
   }).join('')||`<tr><td colspan="7" class="muted">No tenants for ${esc(propName)} in this filter.</td></tr>`}</tbody></table></div></section>`;
 }
 function getExtraRoomFee(p){
@@ -4005,34 +4009,47 @@ function vacancyCardHtml(r,summary){
     :'';
   return `<div class="vacancy-card" data-vacancy-room="${r.id}"><h3>${esc(roomOptionLabel(r))}</h3>${occLine}${outLine}${nextLine}${slotHtml?`<div class="muted small" style="margin-top:10px">Free windows (90 days)</div>${slotHtml}`:''}${openWarn}${canEdit()?`<div class="room-actions"><button class="btn ghost book-viewing-room" data-room="${r.id}">Book inspection</button></div>`:''}</div>`;
 }
-// The operator may have left this tab open while a stay changed on another device.
-// Read only the occupancy tables. Do not run payment reconciliation on a view switch.
-async function refreshAvailability(){
-  const request=++availabilityRequest;
-  const propertyId=state.propertyId, userId=currentUserId();
-  const current=()=>request===availabilityRequest&&state.page==='availability'
+function refreshAvailability(){
+  if(state.page==='availability')return refreshStayView();
+}
+// Renewals can be recorded on another device. Read a fresh snapshot without
+// running the payment reconciliation performed by loadAll().
+async function refreshStayView(){
+  const request=++stayViewRequest;
+  const {page,propertyId}=state, userId=currentUserId();
+  const current=()=>request===stayViewRequest&&state.page===page
     &&state.propertyId===propertyId&&currentUserId()===userId;
   const content=$('#content');
   const name=esc(property()?.name||'this property');
-  content.innerHTML=`<section class="panel" role="status">Checking rooms at ${name}…</section>`;
-  const read=(table,order)=>api(table,'select=*&order='+order,{
+  const subject=page==='availability'?'rooms':page==='tenants'?'tenants':'bonds';
+  content.innerHTML=`<section class="panel" role="status">Checking ${subject} at ${name}…</section>`;
+  const read=(table,order='id')=>api(table,'select=*&order='+order,{
     method:'GET',cache:'no-store',headers:{Accept:'application/json'}
   });
   try{
-    const [rooms,tenants,tenancies]=await Promise.all([
-      read('rooms','property_id,room_no'),read('tenants','id'),read('tenancies','id')
-    ]);
+    const reads={rooms:read('rooms','property_id,room_no'),tenants:read('tenants'),tenancies:read('tenancies')};
+    if(page!=='availability')reads.bonds=read('bonds');
+    // Keep the financial history used by the Tenants actions in the same snapshot.
+    if(page==='tenants'){
+      reads.payments=read('rent_payments');
+      reads.paymentActions=read('payment_actions','due_date.asc,id.asc');
+      reads.bookingEvents=read('booking_financial_events','created_at.desc');
+    }
+    const rows=await Promise.all(Object.values(reads));
     if(!current())return;
-    if(![rooms,tenants,tenancies].every(Array.isArray)
+    const snapshot=Object.fromEntries(Object.keys(reads).map((k,i)=>[k,rows[i]]));
+    const {rooms,tenants,tenancies}=snapshot;
+    if(!rows.every(Array.isArray)
       ||!rooms.some(r=>Number(r.property_id)===Number(propertyId))
       ||(!tenancies.length&&state.tenancies.length)
       ||(!tenants.length&&tenancies.length))throw new Error('Incomplete occupancy data');
-    Object.assign(state,{rooms,tenants,tenancies});
+    Object.assign(state,snapshot);
   }catch(error){
     if(!current())return;
-    content.innerHTML=`<section class="panel"><div class="error" role="alert">Could not check rooms at ${name}. Retry before booking.</div>
-      <button type="button" class="btn ghost" id="retry-availability">Retry</button></section>`;
-    $('#retry-availability').onclick=refreshAvailability;
+    const id=page==='availability'?'retry-availability':'retry-stays';
+    content.innerHTML=`<section class="panel"><div class="error" role="alert">Could not check ${subject} at ${name}. Please try again.</div>
+      <button type="button" class="btn ghost" id="${id}">Retry</button></section>`;
+    $('#'+id).onclick=refreshStayView;
     return;
   }
   render();
@@ -4328,14 +4345,42 @@ function incomePage(){
     </section>
   </div>`;
 }
-/**
- * Bond list filter kind from linked stay (same SoT as Tenants).
- * Missing / invalid tenancy_id → 'unlinked' (Needs Review) — never silently treated as Past.
- */
-function bondStayFilterKind(b){
+// Display only. A held rental bond can span consecutive short-term renewals.
+// All financial actions must keep the actual bond ID and original tenancy_id.
+function bondDisplayStay(b){
   const tid=b?.tenancy_id;
-  if(tid==null||tid===''||!Number.isFinite(Number(tid)))return 'unlinked';
-  const t=state.tenancies.find(x=>Number(x.id)===Number(tid));
+  if(tid==null||tid===''||!Number.isFinite(Number(tid)))return null;
+  const original=state.tenancies.find(x=>Number(x.id)===Number(tid));
+  if(!original||!b.received||b.bond_type!=='rental_bond'||!bondIsOpen(b)
+    ||!original.tenant_id||!original.room_id||original.tenancy_type!=='short_term'
+    ||bookingGroupId(original)||isOperationallyClosed(original))return original;
+  const propertyId=stayPropertyId(original);
+  const date=today();
+  if(propertyId==null||tenancyKind(original,date)!=='historical')return original;
+  const stays=tenantStaysOnProperty(original.tenant_id,propertyId)
+    .filter(s=>Number(s.room_id)===Number(original.room_id)&&!isOperationallyClosed(s));
+  // Require an unambiguous chain in both directions. Dates must strictly increase.
+  let stay=original;
+  while(!isCurrentOccupancyStay(stay,date)){
+    const end=effectiveOccupancyEnd(stay);
+    if(!end||!stay.check_in||end<=stay.check_in||end>date)return original;
+    const next=stays.filter(s=>s.check_in===end);
+    if(next.length!==1||stays.filter(s=>effectiveOccupancyEnd(s)===end).length!==1)return original;
+    stay=next[0];
+    if(stay.tenancy_type!=='short_term'||bookingGroupId(stay)||bondForTenancy(stay.id))return original;
+  }
+  return stay;
+}
+function displayBondForStay(t){
+  if(!t)return null;
+  const direct=bondForTenancy(t.id);
+  if(direct||!isCurrentOccupancyStay(t)||t.tenancy_type!=='short_term')return direct;
+  return state.bonds.find(b=>Number(bondDisplayStay(b)?.id)===Number(t.id));
+}
+function bondOriginLabel(b,t){
+  return Number(t.id)!==Number(b.tenancy_id)?`<br>Bond recorded on stay #${esc(b.tenancy_id)}`:'';
+}
+function bondStayFilterKind(b,t=bondDisplayStay(b)){
   if(!t)return 'unlinked';
   const k=bookingOperationalKind(t);
   return k==='historical'?'past':k;
@@ -4363,7 +4408,10 @@ function bondsPage(){
   if(!['all','current','upcoming','past','unlinked'].includes(filter))filter='current';
   state.bondFilter=filter;
   const all=scopedBonds().sort((a,b)=>b.id-a.id);
-  const withKind=all.map(b=>({b,kind:bondStayFilterKind(b)}));
+  const withKind=all.map(b=>{
+    const t=bondDisplayStay(b);
+    return {b,t,kind:bondStayFilterKind(b,t)};
+  });
   const counts={
     all:withKind.length,
     current:withKind.filter(x=>x.kind==='current').length,
@@ -4371,9 +4419,7 @@ function bondsPage(){
     past:withKind.filter(x=>x.kind==='past').length,
     unlinked:withKind.filter(x=>x.kind==='unlinked').length
   };
-  const rows=withKind
-    .filter(x=>filter==='all'||x.kind===filter)
-    .map(x=>x.b);
+  const rows=withKind.filter(x=>filter==='all'||x.kind===filter);
   const historyRows=all;
   const totals=openBondTotalsByCurrency();
   const totalLbl=[totals.AUD>0?`AUD ${money(totals.AUD,'AUD')}`:null,totals.CNY>0?`CNY ${money(totals.CNY,'CNY')}`:null].filter(Boolean).join(' · ')||'none held';
@@ -4385,9 +4431,13 @@ function bondsPage(){
   const unlinkedNote=counts.unlinked
     ?`<div class="note" style="margin:10px 0 0"> <b>${counts.unlinked}</b> bond(s) have no matching stay — use <b>Unlinked / Needs Review</b>. Records are preserved; nothing is auto-relinked or deleted.</div>`
     :'';
-  return `<section class="panel"><div class="panel-head"><div><h2>Bond & refund register</h2><div class="muted small">Filtered by <b>linked stay</b> status (same as Tenants). <b>Unlinked / Needs Review</b> = missing or invalid tenancy (not Past). Past includes ended stays — closed/refunded/retained bonds stay visible. Open held: ${esc(totalLbl)}. Currencies never mixed.</div>${unlinkedNote}</div>${canEdit()?`<div class="tenant-actions"><button id="add-bond" class="btn primary">+ Add bond / deposit</button><button id="add-bond-past" class="btn ghost">+ Record bond for past stay</button></div>`:''}</div>
+  return `<section class="panel"><div class="panel-head"><div><h2>Bond & refund register</h2><div class="muted small">Held rental bonds follow continuous short stays in the same room. The original stay number remains on the record. Total held is ${esc(totalLbl)}.</div>${unlinkedNote}</div>${canEdit()?`<div class="tenant-actions"><button id="add-bond" class="btn primary">+ Add bond / deposit</button><button id="add-bond-past" class="btn ghost">+ Record bond for past stay</button></div>`:''}</div>
   <div class="tenant-tools"><div class="view-switch">${tabKeys.map(x=>`<button class="${filter===x?'active':''}" data-bfilter="${x}">${tabLabel(x)}</button>`).join('')}</div></div>
-  ${rows.length?`<div class="table-wrap"><table><thead><tr><th>Tenant</th><th>Room</th><th>Type</th><th>Original</th><th>Remaining</th><th>Received</th><th>Status</th><th>Notes</th><th>Action</th></tr></thead><tbody>${rows.map(b=>{const kind=bondStayFilterKind(b);const t=kind==='unlinked'?null:state.tenancies.find(x=>Number(x.id)===Number(b.tenancy_id));const cur=b.original_currency==='CNY'?'CNY':'AUD';const remNow=bondRemaining(b);const retainedNow=bondRetainedTotal(b);const stayLbl=kind==='unlinked'?`<span class="danger-text">Unlinked / Needs Review</span><div class="muted small">tenancy_id: ${esc(b.tenancy_id==null||b.tenancy_id===''?'(empty)':b.tenancy_id)}</div>`:`Stay #${esc(b.tenancy_id)} · ${esc(bondStayFilterLabel(kind))}`;return `<tr data-bond-kind="${esc(kind)}"><td>${esc(tenantBy(t?.tenant_id)?.name||(kind==='unlinked'?'—':''))}<div class="muted small">${stayLbl}</div></td><td>${esc(t?roomLabel(t.room_id):'—')}</td><td>${esc((b.bond_type||'bond').replaceAll('_',' '))}</td><td><b>${money(b.amount,cur)}</b></td><td><b>${money(remNow,cur)}</b>${retainedNow>0?`<div class="muted small">Retained ${money(retainedNow,cur)}</div>`:''}${bondRefundedTotal(b)>0?`<div class="muted small">Refunded ${money(bondRefundedTotal(b),cur)}</div>`:''}</td><td>${b.received?'Yes':'No'}${b.received_date?`<div class="muted small">${fmtDate(b.received_date)}</div>`:''}</td><td><b>${esc(bondDepositStatus(b))}</b>${b.refunded?'<div class="muted small">Refunded flag</div>':''}<div class="muted small">${bondBucket(b)==='open'?'Open held':'Refunded / Closed'}</div></td><td>${esc(b.remaining_description||displayCleanNotes(b.notes)||'—')}</td><td>${canEdit()?`<div class="tenant-actions"><button class="btn ghost edit-bond" data-bond="${b.id}">Edit</button><button class="btn ghost bond-action" data-bond="${b.id}" ${(remNow==null||remNow<=0)?'disabled title="No remaining balance — use Refund from retained if applicable"':''}>Refund / deduct</button><button class="btn ghost bond-retain" data-bond="${b.id}" ${(remNow==null||remNow<=0)?'disabled':''}>Retain Bond</button><button class="btn ghost bond-refund-retained" data-bond="${b.id}" ${retainedNow<=0?'disabled':''}>Refund from retained</button><button class="btn ghost bond-mark-refunded" data-bond="${b.id}" ${b.refunded?'disabled':''}>Mark refunded</button><button class="btn ghost bond-mark-not-refunded" data-bond="${b.id}" ${!b.refunded?'disabled':''}>Mark not refunded</button><button class="btn danger delete-bond" data-bond="${b.id}">Delete</button></div>`:'—'}</td></tr>`}).join('')}</tbody></table></div>`:`<div class="empty">No bond records for this stay filter.</div>`}</section>
+  ${rows.length?`<div class="table-wrap"><table><thead><tr><th>Tenant</th><th>Room</th><th>Type</th><th>Original</th><th>Remaining</th><th>Received</th><th>Status</th><th>Notes</th><th>Action</th></tr></thead><tbody>${rows.map(({b,t,kind})=>{
+    const cur=b.original_currency==='CNY'?'CNY':'AUD';const remNow=bondRemaining(b);const retainedNow=bondRetainedTotal(b);
+    const stayLbl=kind==='unlinked'?`<span class="danger-text">Unlinked / Needs Review</span><div class="muted small">tenancy_id: ${esc(b.tenancy_id==null||b.tenancy_id===''?'(empty)':b.tenancy_id)}</div>`:
+      `Stay #${esc(t.id)} · ${esc(bondStayFilterLabel(kind))}${bondOriginLabel(b,t)}`;
+    return `<tr data-bond-kind="${esc(kind)}"><td>${esc(tenantBy(t?.tenant_id)?.name||(kind==='unlinked'?'—':''))}<div class="muted small">${stayLbl}</div></td><td>${esc(t?roomLabel(t.room_id):'—')}</td><td>${esc((b.bond_type||'bond').replaceAll('_',' '))}</td><td><b>${money(b.amount,cur)}</b></td><td><b>${money(remNow,cur)}</b>${retainedNow>0?`<div class="muted small">Retained ${money(retainedNow,cur)}</div>`:''}${bondRefundedTotal(b)>0?`<div class="muted small">Refunded ${money(bondRefundedTotal(b),cur)}</div>`:''}</td><td>${b.received?'Yes':'No'}${b.received_date?`<div class="muted small">${fmtDate(b.received_date)}</div>`:''}</td><td><b>${esc(bondDepositStatus(b))}</b>${b.refunded?'<div class="muted small">Refunded flag</div>':''}<div class="muted small">${bondBucket(b)==='open'?'Open held':'Refunded / Closed'}</div></td><td>${esc(b.remaining_description||displayCleanNotes(b.notes)||'—')}</td><td>${canEdit()?`<div class="tenant-actions"><button class="btn ghost edit-bond" data-bond="${b.id}">Edit</button><button class="btn ghost bond-action" data-bond="${b.id}" ${(remNow==null||remNow<=0)?'disabled title="No remaining balance — use Refund from retained if applicable"':''}>Refund / deduct</button><button class="btn ghost bond-retain" data-bond="${b.id}" ${(remNow==null||remNow<=0)?'disabled':''}>Retain Bond</button><button class="btn ghost bond-refund-retained" data-bond="${b.id}" ${retainedNow<=0?'disabled':''}>Refund from retained</button><button class="btn ghost bond-mark-refunded" data-bond="${b.id}" ${b.refunded?'disabled':''}>Mark refunded</button><button class="btn ghost bond-mark-not-refunded" data-bond="${b.id}" ${!b.refunded?'disabled':''}>Mark not refunded</button><button class="btn danger delete-bond" data-bond="${b.id}">Delete</button></div>`:'—'}</td></tr>`}).join('')}</tbody></table></div>`:`<div class="empty">No bond records for this stay filter.</div>`}</section>
   <section class="panel"><div class="panel-head"><h2>Bond action history</h2><div class="muted small">All bond actions for this property (open and closed). Retentions and refunds-from-retained show date, amount, reason and staff.</div></div>${state.bondRefundEvents.length?`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Bond ID</th><th>Action</th><th>Amount</th><th>Method</th><th>Reference</th><th>Notes / Reason</th><th>Staff</th></tr></thead><tbody>${state.bondRefundEvents.filter(e=>historyRows.some(b=>b.id===e.bond_id)).map(e=>`<tr><td>${new Date(e.created_at).toLocaleString('en-AU')}</td><td>${e.bond_id}</td><td>${esc(bondActionLabel(e.action))}</td><td>${money(e.amount,e.currency==='CNY'?'CNY':'AUD')}</td><td>${esc(e.method||'—')}</td><td>${esc(e.reference||'—')}</td><td>${esc(e.notes||'')}</td><td>${esc(staffLabel(e.created_by))}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">No bond actions recorded yet.</div>'}</section>
   ${canEdit()?`<section class="panel"><div class="panel-head"><h2>Recently deleted bonds (archive)</h2><div class="muted small">Soft-deleted bonds can be restored once. Existing permanently deleted history from before this feature is not recoverable.</div></div><div id="bond-archive-list" class="muted small">Loading archives…</div></section>`:''}`;
 }
@@ -4484,14 +4534,18 @@ function render(){
   };
   $$('.delete-payment').forEach(b=>b.onclick=()=>deletePayment(Number(b.dataset.payment)));
   $$('.delete-bond').forEach(b=>b.onclick=()=>deleteBond(Number(b.dataset.bond)));
-  const tsrch=$('#tenant-search');if(tsrch)tsrch.oninput=e=>{
-    state.tenantSearch=e.target.value;
+  const applyTenantSearch=()=>{
     const q=state.tenantSearch.trim().toLowerCase();
     $$('#content table tbody tr[data-tenant-search]').forEach(tr=>{
       tr.style.display=!q||tr.dataset.tenantSearch.includes(q)?'':'none';
     });
   };
-  $$('[data-tfilter]').forEach(b=>b.onclick=()=>{state.tenantFilter=b.dataset.tfilter;render()});
+  const tsrch=$('#tenant-search');
+  if(tsrch){
+    tsrch.oninput=e=>{state.tenantSearch=e.target.value;applyTenantSearch()};
+    if(state.tenantSearch)applyTenantSearch();
+  }
+  $$('[data-tfilter]').forEach(b=>b.onclick=()=>{state.tenantFilter=b.dataset.tfilter;return refreshStayView()});
   $$('[data-vfilter]').forEach(b=>b.onclick=()=>{state.viewingFilter=b.dataset.vfilter;render()});
   $$('[data-afilter]').forEach(b=>b.onclick=()=>{state.actionFilter=b.dataset.afilter;render()});
   const ss=$('#schedule-search'); if(ss)ss.oninput=e=>{state.scheduleSearch=e.target.value;render()};
@@ -4529,7 +4583,7 @@ function render(){
     });
   });
   $$('.open-viewing-stay').forEach(b=>b.onclick=()=>openTenancy(Number(b.dataset.tenancy)));
-  $$('[data-bfilter]').forEach(b=>b.onclick=()=>{state.bondFilter=b.dataset.bfilter;render()});
+  $$('[data-bfilter]').forEach(b=>b.onclick=()=>{state.bondFilter=b.dataset.bfilter;return refreshStayView()});
   $$('.edit-payment-action').forEach(b=>b.onclick=()=>openEditPaymentAction(b.dataset.action));
   $$('.open-source-booking').forEach(b=>b.onclick=()=>openTenancy(Number(b.dataset.tenancy)));
   $$('.open-tenant-profile').forEach(b=>b.onclick=()=>{if(b.dataset.tenant)openTenant(Number(b.dataset.tenant))});

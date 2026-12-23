@@ -3355,7 +3355,9 @@ function denyUnauthorisedAccess(message){
   showAuth(message||'Your account is signed in but is not authorised for Rental PM. Ask an authorised account holder to invite you from Staff Access.','');
 }
 
+let availabilityRequest=0;
 async function loadAll(){
+  ++availabilityRequest;
   $('#sync').textContent='Syncing…';
   const req=[
     select('properties','select=*&order=id'),
@@ -3414,7 +3416,9 @@ async function loadAll(){
   if(canEdit()){try{await softReconcileOpenActions()}catch(_){}}
   // Carindale R3/R4: display SoT is roomIsEnsuite / roomBathroomTypeDisplay — NO auto PATCH on load.
   // Persist stored flags only via supabase_carindale_ensuite_rooms_fix.sql (manual).
-  renderChrome();render();
+  renderChrome();
+  if(state.page==='availability')await refreshAvailability();
+  else render();
   $('#sync').textContent=errs.length?`Partial sync (${errs.length})`:'Synced';
 }
 function renderChrome(){
@@ -3443,7 +3447,9 @@ function renderChrome(){
     state.paymentFilterFrom='';
     state.paymentFilterTo='';
     state.actionFilter='open';
-    renderChrome();render();
+    renderChrome();
+    if(state.page==='availability')return refreshAvailability();
+    render();
   });
   const ap=$('#add-property-tab');if(ap)ap.onclick=()=>openAddProperty();
 }
@@ -3452,6 +3458,7 @@ function setPage(p){
  const names={overview:'Overview',tenants:'Tenants',viewings:'Inspections',rooms:'Room Profiles',availability:'Availability',payments:'Payments',income:'Income',bonds:'Bond & Refund',pricing:'Price History',staff:'Staff Access',history:'History'};
  $('#title').textContent=names[p]||'Rental PM';
  $$('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));
+ if(p==='availability')return refreshAvailability();
  render();
 }
 
@@ -3998,15 +4005,47 @@ function vacancyCardHtml(r,summary){
     :'';
   return `<div class="vacancy-card" data-vacancy-room="${r.id}"><h3>${esc(roomOptionLabel(r))}</h3>${occLine}${outLine}${nextLine}${slotHtml?`<div class="muted small" style="margin-top:10px">Free windows (90 days)</div>${slotHtml}`:''}${openWarn}${canEdit()?`<div class="room-actions"><button class="btn ghost book-viewing-room" data-room="${r.id}">Book inspection</button></div>`:''}</div>`;
 }
+// The operator may have left this tab open while a stay changed on another device.
+// Read only the occupancy tables. Do not run payment reconciliation on a view switch.
+async function refreshAvailability(){
+  const request=++availabilityRequest;
+  const propertyId=state.propertyId, userId=currentUserId();
+  const current=()=>request===availabilityRequest&&state.page==='availability'
+    &&state.propertyId===propertyId&&currentUserId()===userId;
+  const content=$('#content');
+  const name=esc(property()?.name||'this property');
+  content.innerHTML=`<section class="panel" role="status">Checking rooms at ${name}…</section>`;
+  const read=(table,order)=>api(table,'select=*&order='+order,{
+    method:'GET',cache:'no-store',headers:{Accept:'application/json'}
+  });
+  try{
+    const [rooms,tenants,tenancies]=await Promise.all([
+      read('rooms','property_id,room_no'),read('tenants','id'),read('tenancies','id')
+    ]);
+    if(!current())return;
+    if(![rooms,tenants,tenancies].every(Array.isArray)
+      ||!rooms.some(r=>Number(r.property_id)===Number(propertyId))
+      ||(!tenancies.length&&state.tenancies.length)
+      ||(!tenants.length&&tenancies.length))throw new Error('Incomplete occupancy data');
+    Object.assign(state,{rooms,tenants,tenancies});
+  }catch(error){
+    if(!current())return;
+    content.innerHTML=`<section class="panel"><div class="error" role="alert">Could not check rooms at ${name}. Retry before booking.</div>
+      <button type="button" class="btn ghost" id="retry-availability">Retry</button></section>`;
+    $('#retry-availability').onclick=refreshAvailability;
+    return;
+  }
+  render();
+}
 function availabilityPage(){
   const rooms=currentPropertyRooms();
   const startIso=today(), endIso=addDays(startIso,89);
   const weekdays=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
-  const switcher=`<div class="view-switch"><button class="${state.availabilityMode==='calendar'?'active':''}" data-amode="calendar">Calendar View</button><button class="${state.availabilityMode==='vacancy'?'active':''}" data-amode="vacancy">Vacancy View</button></div>`;
+  const switcher=`<div class="view-switch"><button class="${state.availabilityMode==='calendar'?'active':''}" data-amode="calendar">Calendar View</button><button class="${state.availabilityMode==='vacancy'?'active':''}" data-amode="vacancy">Vacancy View</button></div><button type="button" class="btn ghost" id="refresh-availability">Refresh rooms</button>`;
   const viewingLink=canEdit()?`<button type="button" class="btn ghost" id="goto-book-viewing">+ Book inspection</button>`:'';
   if(state.availabilityMode==='vacancy'){
     const cards=rooms.map(r=>vacancyCardHtml(r,roomAvailabilitySummary(r.id,startIso,89))).join('');
-    return `<section class="panel"><div class="panel-head"><div><h2>Availability</h2><div class="muted small">Same operational occupancy source as Calendar / Room Status / Current. Shows current occupant, checkout, available-after, and next booking. Use <b>Inspections</b> to book times.</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${switcher}${viewingLink}</div></div>
+    return `<section class="panel"><div class="panel-head"><div><h2>Availability · ${esc(property()?.name||"")}</h2><div class="muted small">Check current occupants, next bookings and free dates for each room.</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${switcher}${viewingLink}</div></div>
       <div class="finder"><label>Check-in<input id="find-in" type="datetime-local"></label><label>Check-out<input id="find-out" type="datetime-local"></label><button id="find-room" class="btn primary">Find a room</button></div><div id="find-result" style="margin-top:12px"></div>
       <div class="room-grid" style="margin-top:18px">${cards}</div></section>`;
   }
@@ -4060,7 +4099,7 @@ function availabilityPage(){
     });
   });
   const legend=`<div class="legend" style="margin-top:0"><span><i class="lg-available"></i>Available (green)</span><span><i class="lg-current"></i>Current / Occupied</span><span><i class="lg-upcoming"></i>Upcoming / Reserved</span><span><i class="lg-depart"></i>Check-out</span><span><i class="lg-insp"></i>Inspection</span></div>`;
-  return `<section class="panel"><div class="panel-head"><div><h2>90 Days Availability</h2><div class="muted small">${fmtDate(startIso)} → ${fmtDate(endIso)} · rooms in natural order · Brisbane-local dates · green = available via occupancy SoT</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${switcher}${viewingLink}${legend}</div></div>
+  return `<section class="panel"><div class="panel-head"><div><h2>90 Days Availability · ${esc(property()?.name||"")}</h2><div class="muted small">${fmtDate(startIso)} → ${fmtDate(endIso)} · rooms in natural order · Brisbane-local dates · green = available via occupancy SoT</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${switcher}${viewingLink}${legend}</div></div>
   <div class="cal-matrix-wrap"><div class="cal-matrix" style="grid-template-columns:88px repeat(${dates.length},minmax(68px,1fr))">${matrix}</div></div></section>`;
 }
 function viewingsPage(){
@@ -4404,7 +4443,8 @@ function render(){
   $$('.edit-bond').forEach(b=>b.onclick=()=>openBondEdit(Number(b.dataset.bond)));
   $$('.bond-mark-refunded').forEach(b=>b.onclick=()=>setBondRefundedStatus(Number(b.dataset.bond),true));
   $$('.bond-mark-not-refunded').forEach(b=>b.onclick=()=>setBondRefundedStatus(Number(b.dataset.bond),false));
-  $$('[data-amode]').forEach(b=>b.onclick=()=>{state.availabilityMode=b.dataset.amode;render()});
+  $$('[data-amode]').forEach(b=>b.onclick=()=>{state.availabilityMode=b.dataset.amode;return refreshAvailability()});
+  const refreshRooms=$('#refresh-availability');if(refreshRooms)refreshRooms.onclick=refreshAvailability;
     const finder=$('#find-room');if(finder)finder.onclick=()=>{
     const a=$('#find-in').value,b=$('#find-out').value,res=$('#find-result');if(!a||!b||b<=a){res.innerHTML='<div class="error">Choose a valid check-in and check-out time.</div>';return}
     const inDate=a.slice(0,10), outDate=b.slice(0,10);

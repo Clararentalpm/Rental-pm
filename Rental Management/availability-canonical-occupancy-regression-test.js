@@ -388,5 +388,110 @@ check('Open-ended current stay is NOT hidden from Vacancy View', () => {
   assert(sandbox.roomOccupiedOverlap(105, '2026-09-23', '2026-10-01') === true, 'blocks find-room');
 });
 
-console.log(`\n${passed} checks passed`);
-if (process.exitCode) process.exit(1);
+check('Ongoing short-term guest occupies every calendar night until an end is set', () => {
+  seedBase();
+  const t = { id: 6001, tenant_id: 20, room_id: 105, tenancy_type: 'short_term',
+    status: 'active', check_in: '2026-09-01', check_out: null, confirmed_until: null,
+    rent_period: 'week', payment_cycle_weeks: 2 };
+  sandbox.state.tenancies = [t];
+  const summary = sandbox.roomAvailabilitySummary(105);
+  assert(summary.current[0]?.id === t.id && summary.openEndedCurrent, 'vacancy sees an ongoing occupant');
+  assert(!summary.slots.length, 'no free windows');
+  assert(sandbox.roomOccupiedOverlap(105, '2026-10-20', '2026-10-22'), 'find room blocks a later request');
+  assert(!sandbox.roomDateAvailable(105, '2026-10-20'), 'not a vacant day');
+  sandbox.state.availabilityMode = 'calendar';
+  const page = sandbox.availabilityPage();
+  const room = page.split('<div class="cal-cell room">Room 5</div>')[1].split('<div class="cal-cell room">')[0];
+  assert((room.match(/<b>FutureGuest<\/b>/g) || []).length === 90, 'guest label on all 90 days');
+  assert(!room.includes('cal-cell available'), 'no false green date in occupied room');
+  t.check_out = '2026-09-26';
+  t.check_out_time = '12:00';
+  assert(sandbox.stayBlocksDate(t, '2026-09-25'), 'night before checkout occupied');
+  assert(!sandbox.stayBlocksDate(t, '2026-09-26'), 'checkout night released');
+  assert(sandbox.roomDateAvailable(105, '2026-09-27'), 'day after checkout available');
+});
+
+check('Future ongoing stay blocks from arrival, while closed or void stays release the room', () => {
+  seedBase();
+  const t = { id: 6002, tenant_id: 20, room_id: 105, tenancy_type: 'short_term',
+    status: 'upcoming', check_in: '2026-10-02', check_out: null, confirmed_until: null };
+  sandbox.state.tenancies = [t];
+  assert(!sandbox.stayBlocksDate(t, '2026-10-01'), 'prior night free');
+  assert(sandbox.stayBlocksDate(t, '2026-10-02'), 'arrival night occupied');
+  assert(sandbox.stayBlocksDate(t, '2026-10-03'), 'later night occupied');
+  for (const status of ['cancelled', 'historical', 'admin_void', 'no_show']) {
+    assert(!sandbox.stayBlocksDate({ ...t, status }, '2026-10-03'), 'closed status ' + status);
+  }
+  assert(!sandbox.stayBlocksDate({ ...t, notes: 'ADMIN_VOID:1' }, '2026-10-03'), 'void note releases room');
+});
+
+async function checkAvailabilityRefresh(){
+  seedBase();
+  const state=sandbox.state;
+  const old={id:7001,room_id:105,tenant_id:20,status:'active',tenancy_type:'short_term',
+    check_in:'2026-09-03',check_out:'2026-09-17'};
+  const ongoing={...old,check_out:null};
+  state.tenancies=[old];
+  state.page='overview';
+  state.availabilityMode='calendar';
+  const nodes=new Map();
+  sandbox.document.querySelector=key=>{
+    if(!nodes.has(key))nodes.set(key,el());
+    return nodes.get(key);
+  };
+  const content=sandbox.document.querySelector('#content');
+  const mode={dataset:{amode:'vacancy'}};
+  sandbox.document.querySelectorAll=s=>s==='[data-amode]'?[mode]:[];
+  const apiCalls=[];
+  const snapshot={rooms:state.rooms,tenants:state.tenants,tenancies:[old]};
+  let deferred=null;
+  let fail=false;
+  sandbox.api=async(table,q,opts)=>{
+    apiCalls.push({table,opts});
+    if(table==='tenancies'&&deferred)return deferred;
+    if(table==='tenancies'&&fail)throw new Error('Offline');
+    return snapshot[table].map(row=>({...row}));
+  };
+  await sandbox.setPage('availability');
+  check('Opening Availability reads fresh occupancy data',()=>{
+    assert(apiCalls.length===3,'one read per occupancy table');
+    assert(!content.innerHTML.includes('FutureGuest'),'ended stay not displayed');
+  });
+  snapshot.tenancies=[ongoing];
+  await mode.onclick();
+  check('Switching to Vacancy reloads an externally continued stay',()=>{
+    assert(apiCalls.length===6,'new request made');
+    assert(content.innerHTML.includes('Current occupant: <b>FutureGuest</b>'),'updated occupant visible');
+    assert(content.innerHTML.includes('Refresh rooms'),'refresh available within page');
+    assert(content.innerHTML.includes('Availability · McGregor'),'property shown');
+    assert(sandbox.roomOccupiedOverlap(105,'2026-10-03','2026-10-10'),'finder uses same data');
+  });
+  fail=true;
+  await sandbox.document.querySelector('#refresh-availability').onclick();
+  check('Partial read failure hides availability and offers a retry',()=>{
+    assert(content.innerHTML.includes('retry-availability'),'retry offered');
+    assert(!content.innerHTML.includes('Available / Vacant'),'no false availability');
+    assert(state.tenancies[0].id===7001&&!state.tenancies[0].check_out,'previous snapshot not discarded');
+  });
+  fail=false;
+  await sandbox.document.querySelector('#retry-availability').onclick();
+  assert(content.innerHTML.includes('FutureGuest'),'retry succeeds');
+  let finish;
+  deferred=new Promise(resolve=>{finish=resolve});
+  const late=sandbox.refreshAvailability();
+  deferred=null;
+  state.propertyId=2;
+  snapshot.tenancies=[{...ongoing,id:7002,room_id:205,tenant_id:30}];
+  await sandbox.refreshAvailability();
+  finish([ongoing]);
+  await late;
+  check('Late response cannot replace another property or trigger financial writes',()=>{
+    assert(content.innerHTML.includes('CarindaleOnly')&&!content.innerHTML.includes('FutureGuest'),'property stays isolated');
+    assert(state.tenancies[0].id===7002,'newest snapshot wins');
+    assert(apiCalls.every(({table,opts})=>['tenants','tenancies','rooms'].includes(table)&&opts.method==='GET'&&opts.cache==='no-store'),'GET only');
+  });
+}
+checkAvailabilityRefresh().then(()=>{
+  console.log(`\n${passed} checks passed`);
+  if(process.exitCode)process.exit(1);
+}).catch(e=>{console.error(e);process.exit(1)});

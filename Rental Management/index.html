@@ -229,6 +229,7 @@ dialog{border:0;border-radius:18px;padding:0;width:min(780px,calc(100vw - 30px))
   <input type="hidden" name="payment_action_id" value="">
   <input type="hidden" name="idempotency_key" value="">
   <div id="payment-action-context" class="note hidden" style="margin-top:12px"></div>
+  <div id="payment-stay-notice" class="note hidden" role="status"></div>
   <div class="form-grid" style="margin-top:14px">
     <label>Tenancy<select name="tenancy_id" required></select></label>
     <label>Amount<input name="amount" type="number" step="0.01" required></label>
@@ -1748,7 +1749,14 @@ function isOneOffStay(t){
   if(!t)return false;
   const u=normalizeRateUnit(t.rent_period);
   if(['night','total'].includes(u))return true;
-  if(String(t.tenancy_type||'')==='short_term')return true;
+  if(String(t.tenancy_type||'')==='short_term'){
+    // A continuing weekly rental can have a payment cycle without a checkout date.
+    // Keep fixed stays, grouped bookings and explicit total prices on the one-off path.
+    const recurring=isOngoingStay(t)&&!!t.rent_period&&u==='week'
+      &&[1,2,4].includes(Number(t.payment_cycle_weeks))
+      &&!bookingGroupId(t)&&!t.booking_group&&parseRentMeta(t.notes).override==null;
+    return !recurring;
+  }
   if(String(t.tenancy_type||'')==='long_term')return false;
   if(['week','fortnight','four_weeks'].includes(u))return false;
   const nights=stayNights(t);
@@ -2817,13 +2825,15 @@ function paymentsLinkedToAction(a){
   const ids=t
     ? new Set((bookingGroupId(t)?bookingSegments(t):paymentGroupMembers(t)).map(x=>Number(x.id)))
     : new Set([Number(a?.tenancy_id)]);
+  ids.add(Number(a?.tenancy_id));
   return state.payments.filter(p=>{
-    if(!isCountedPayment(p))return false;
+    if(!isCountedPayment(p)||!ids.has(Number(p.tenancy_id)))return false;
+    if(isDepositPayment(p)&&a?.action_type!=='deposit')return false;
     if(byId.has(Number(p.id)))return true;
     // Fallback: one-off stay — all counted group payments apply to the stay obligation.
-    if(t&&(isOneOffStay(t)||bookingGroupId(t))&&ids.has(Number(p.tenancy_id)))return true;
+    if(t&&(isOneOffStay(t)||bookingGroupId(t)))return true;
     // Marker in payment notes
-    if(a?.id&&String(p.notes||'').includes(`ACTION_ID:${a.id}`))return true;
+    if(a?.id&&parseNoteMarker(p.notes,'ACTION_ID')===String(a.id))return true;
     return false;
   });
 }
@@ -2907,9 +2917,11 @@ function isActionCountedInOverdue(a){
 function paymentIdempotencyKey(actionId,amount,receivedDate,periodStart,periodEnd){
   return `pa:${actionId||'none'}|amt:${Number(amount||0).toFixed(2)}|recv:${receivedDate||''}|ps:${periodStart||''}|pe:${periodEnd||''}`;
 }
-function findPaymentByIdempotencyKey(key){
+function findPaymentByIdempotencyKey(key,tenancyId=null,currency=null){
   if(!key)return null;
-  return state.payments.find(p=>String(p.notes||'').includes(`IDEMPOTENCY_KEY:${key}`))||null;
+  // Keep existing keys readable, but never treat another tenancy or currency as a retry.
+  return state.payments.find(p=>(tenancyId==null||Number(p.tenancy_id)===Number(tenancyId))
+    &&(!currency||paymentCurrency(p)===currency)&&parseNoteMarker(p.notes,'IDEMPOTENCY_KEY')===key)||null;
 }
 async function reconcilePaymentAction(action,{payment=null,toastMsg=true}={}){
   if(!action||action.virtual||String(action.id).startsWith('virtual'))return null;
@@ -3000,7 +3012,7 @@ function findConfidentExistingPayment(a){
   const stayEnd=stayEndDate(t);
   const candidates=(state.payments||[]).filter(p=>{
     if(!isCountedPayment(p))return false;
-    if(!groupIds.has(Number(p.tenancy_id)))return false;
+    if(!groupIds.has(Number(p.tenancy_id))||(isDepositPayment(p)&&a.action_type!=='deposit'))return false;
     if(explicit.has(Number(p.id)))return false;
     const mark=String(p.notes||'').match(/ACTION_ID:([0-9]+)/);
     if(mark&&Number(mark[1])!==Number(a.id)){
@@ -3034,7 +3046,7 @@ function findConfidentExistingPayment(a){
   if(exactRem.length===1)return exactRem[0];
   const exactOrig=candidates.filter(p=>Math.abs(Number(p.amount)-original)<0.009);
   if(exactOrig.length===1)return exactOrig[0];
-  const marked=candidates.filter(p=>String(p.notes||'').includes(`ACTION_ID:${a.id}`));
+  const marked=candidates.filter(p=>parseNoteMarker(p.notes,'ACTION_ID')===String(a.id));
   if(marked.length===1)return marked[0];
   return null; // ambiguous — do not guess
 }
@@ -3343,7 +3355,9 @@ function denyUnauthorisedAccess(message){
   showAuth(message||'Your account is signed in but is not authorised for Rental PM. Ask an authorised account holder to invite you from Staff Access.','');
 }
 
+let availabilityRequest=0;
 async function loadAll(){
+  ++availabilityRequest;
   $('#sync').textContent='Syncing…';
   const req=[
     select('properties','select=*&order=id'),
@@ -3402,7 +3416,9 @@ async function loadAll(){
   if(canEdit()){try{await softReconcileOpenActions()}catch(_){}}
   // Carindale R3/R4: display SoT is roomIsEnsuite / roomBathroomTypeDisplay — NO auto PATCH on load.
   // Persist stored flags only via supabase_carindale_ensuite_rooms_fix.sql (manual).
-  renderChrome();render();
+  renderChrome();
+  if(state.page==='availability')await refreshAvailability();
+  else render();
   $('#sync').textContent=errs.length?`Partial sync (${errs.length})`:'Synced';
 }
 function renderChrome(){
@@ -3431,7 +3447,9 @@ function renderChrome(){
     state.paymentFilterFrom='';
     state.paymentFilterTo='';
     state.actionFilter='open';
-    renderChrome();render();
+    renderChrome();
+    if(state.page==='availability')return refreshAvailability();
+    render();
   });
   const ap=$('#add-property-tab');if(ap)ap.onclick=()=>openAddProperty();
 }
@@ -3440,6 +3458,7 @@ function setPage(p){
  const names={overview:'Overview',tenants:'Tenants',viewings:'Inspections',rooms:'Room Profiles',availability:'Availability',payments:'Payments',income:'Income',bonds:'Bond & Refund',pricing:'Price History',staff:'Staff Access',history:'History'};
  $('#title').textContent=names[p]||'Rental PM';
  $$('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));
+ if(p==='availability')return refreshAvailability();
  render();
 }
 
@@ -3846,9 +3865,9 @@ function reservedEnd(t){
   if(isOperationallyClosed(t))return t.check_in||null;
   if(t.check_out)return t.check_out;
   if(t.confirmed_until)return addDays(t.confirmed_until,1);
-  // Open-ended long-term only while still operationally live (not date-ended via other means).
-  if(t.tenancy_type==='long_term'&&!isOperationallyClosed(t)&&tenancyKind(t)!=='historical')return '9999-12-31';
-  return t.check_in||null;
+  // A live allocation without checkout has no upper bound, regardless of billing type.
+  // stayBlocksDate still checks the arrival date and excludes closed or void stays.
+  return null;
 }
 /**
  * Canonical occupancy interval in local ms:
@@ -3986,15 +4005,47 @@ function vacancyCardHtml(r,summary){
     :'';
   return `<div class="vacancy-card" data-vacancy-room="${r.id}"><h3>${esc(roomOptionLabel(r))}</h3>${occLine}${outLine}${nextLine}${slotHtml?`<div class="muted small" style="margin-top:10px">Free windows (90 days)</div>${slotHtml}`:''}${openWarn}${canEdit()?`<div class="room-actions"><button class="btn ghost book-viewing-room" data-room="${r.id}">Book inspection</button></div>`:''}</div>`;
 }
+// The operator may have left this tab open while a stay changed on another device.
+// Read only the occupancy tables. Do not run payment reconciliation on a view switch.
+async function refreshAvailability(){
+  const request=++availabilityRequest;
+  const propertyId=state.propertyId, userId=currentUserId();
+  const current=()=>request===availabilityRequest&&state.page==='availability'
+    &&state.propertyId===propertyId&&currentUserId()===userId;
+  const content=$('#content');
+  const name=esc(property()?.name||'this property');
+  content.innerHTML=`<section class="panel" role="status">Checking rooms at ${name}…</section>`;
+  const read=(table,order)=>api(table,'select=*&order='+order,{
+    method:'GET',cache:'no-store',headers:{Accept:'application/json'}
+  });
+  try{
+    const [rooms,tenants,tenancies]=await Promise.all([
+      read('rooms','property_id,room_no'),read('tenants','id'),read('tenancies','id')
+    ]);
+    if(!current())return;
+    if(![rooms,tenants,tenancies].every(Array.isArray)
+      ||!rooms.some(r=>Number(r.property_id)===Number(propertyId))
+      ||(!tenancies.length&&state.tenancies.length)
+      ||(!tenants.length&&tenancies.length))throw new Error('Incomplete occupancy data');
+    Object.assign(state,{rooms,tenants,tenancies});
+  }catch(error){
+    if(!current())return;
+    content.innerHTML=`<section class="panel"><div class="error" role="alert">Could not check rooms at ${name}. Retry before booking.</div>
+      <button type="button" class="btn ghost" id="retry-availability">Retry</button></section>`;
+    $('#retry-availability').onclick=refreshAvailability;
+    return;
+  }
+  render();
+}
 function availabilityPage(){
   const rooms=currentPropertyRooms();
   const startIso=today(), endIso=addDays(startIso,89);
   const weekdays=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
-  const switcher=`<div class="view-switch"><button class="${state.availabilityMode==='calendar'?'active':''}" data-amode="calendar">Calendar View</button><button class="${state.availabilityMode==='vacancy'?'active':''}" data-amode="vacancy">Vacancy View</button></div>`;
+  const switcher=`<div class="view-switch"><button class="${state.availabilityMode==='calendar'?'active':''}" data-amode="calendar">Calendar View</button><button class="${state.availabilityMode==='vacancy'?'active':''}" data-amode="vacancy">Vacancy View</button></div><button type="button" class="btn ghost" id="refresh-availability">Refresh rooms</button>`;
   const viewingLink=canEdit()?`<button type="button" class="btn ghost" id="goto-book-viewing">+ Book inspection</button>`:'';
   if(state.availabilityMode==='vacancy'){
     const cards=rooms.map(r=>vacancyCardHtml(r,roomAvailabilitySummary(r.id,startIso,89))).join('');
-    return `<section class="panel"><div class="panel-head"><div><h2>Availability</h2><div class="muted small">Same operational occupancy source as Calendar / Room Status / Current. Shows current occupant, checkout, available-after, and next booking. Use <b>Inspections</b> to book times.</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${switcher}${viewingLink}</div></div>
+    return `<section class="panel"><div class="panel-head"><div><h2>Availability · ${esc(property()?.name||"")}</h2><div class="muted small">Check current occupants, next bookings and free dates for each room.</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${switcher}${viewingLink}</div></div>
       <div class="finder"><label>Check-in<input id="find-in" type="datetime-local"></label><label>Check-out<input id="find-out" type="datetime-local"></label><button id="find-room" class="btn primary">Find a room</button></div><div id="find-result" style="margin-top:12px"></div>
       <div class="room-grid" style="margin-top:18px">${cards}</div></section>`;
   }
@@ -4048,7 +4099,7 @@ function availabilityPage(){
     });
   });
   const legend=`<div class="legend" style="margin-top:0"><span><i class="lg-available"></i>Available (green)</span><span><i class="lg-current"></i>Current / Occupied</span><span><i class="lg-upcoming"></i>Upcoming / Reserved</span><span><i class="lg-depart"></i>Check-out</span><span><i class="lg-insp"></i>Inspection</span></div>`;
-  return `<section class="panel"><div class="panel-head"><div><h2>90 Days Availability</h2><div class="muted small">${fmtDate(startIso)} → ${fmtDate(endIso)} · rooms in natural order · Brisbane-local dates · green = available via occupancy SoT</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${switcher}${viewingLink}${legend}</div></div>
+  return `<section class="panel"><div class="panel-head"><div><h2>90 Days Availability · ${esc(property()?.name||"")}</h2><div class="muted small">${fmtDate(startIso)} → ${fmtDate(endIso)} · rooms in natural order · Brisbane-local dates · green = available via occupancy SoT</div></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${switcher}${viewingLink}${legend}</div></div>
   <div class="cal-matrix-wrap"><div class="cal-matrix" style="grid-template-columns:88px repeat(${dates.length},minmax(68px,1fr))">${matrix}</div></div></section>`;
 }
 function viewingsPage(){
@@ -4392,7 +4443,8 @@ function render(){
   $$('.edit-bond').forEach(b=>b.onclick=()=>openBondEdit(Number(b.dataset.bond)));
   $$('.bond-mark-refunded').forEach(b=>b.onclick=()=>setBondRefundedStatus(Number(b.dataset.bond),true));
   $$('.bond-mark-not-refunded').forEach(b=>b.onclick=()=>setBondRefundedStatus(Number(b.dataset.bond),false));
-  $$('[data-amode]').forEach(b=>b.onclick=()=>{state.availabilityMode=b.dataset.amode;render()});
+  $$('[data-amode]').forEach(b=>b.onclick=()=>{state.availabilityMode=b.dataset.amode;return refreshAvailability()});
+  const refreshRooms=$('#refresh-availability');if(refreshRooms)refreshRooms.onclick=refreshAvailability;
     const finder=$('#find-room');if(finder)finder.onclick=()=>{
     const a=$('#find-in').value,b=$('#find-out').value,res=$('#find-result');if(!a||!b||b<=a){res.innerHTML='<div class="error">Choose a valid check-in and check-out time.</div>';return}
     const inDate=a.slice(0,10), outDate=b.slice(0,10);
@@ -5006,42 +5058,96 @@ function updateStayRentPreview(){
   }
 }
 function applyPaymentPeriodDefaults(f,t,{force=false,fillAmount=false}={}){
-  if(!t||!f)return;
-  const sug=suggestPaymentPeriod(t);
+  if(!f)return;
+  let sug=t?suggestPaymentPeriod(t):null;
+  if(t&&tenancyKind(t)==='historical'){
+    const end=stayEndDate(t);
+    // Do not suggest a second full rent charge or a recurring period after checkout.
+    if(!t.check_in||!end||(isOneOffStay(t)?isStayFullyPaid(t):sug.end>=end))sug=null;
+  }
+  if(!sug)sug={start:'',end:'',amount:''};
   if(force||!f.elements.period_start.value)f.elements.period_start.value=sug.start;
   if(force||!f.elements.period_end.value)f.elements.period_end.value=sug.end;
   if(fillAmount&&(force||!f.elements.amount.value))f.elements.amount.value=sug.amount||'';
 }
+// Financial entry eligibility is independent of room occupancy. A completed stay can still owe rent.
+function isPaymentEntryTenancy(t){
+  return Number(t?.id)>0 && isStayOnProperty(t,state.propertyId) && !isAdminVoided(t)
+    && ((!isCancelledOrNoShow(t)&&!t.cancelled_at)||rentTreatment(t)==='keep_due');
+}
+function paymentEntryOptions({linkedTenancyId=null}={}){
+  const rows=scopedTenancies().filter(isPaymentEntryTenancy)
+    .filter(t=>linkedTenancyId==null||Number(t.id)===Number(linkedTenancyId))
+    .map(t=>({t,name:String(tenantBy(t.tenant_id)?.name||'Tenant'),past:tenancyKind(t)==='historical'}))
+    .sort((a,b)=>Number(a.past)-Number(b.past)||a.name.localeCompare(b.name)||Number(b.t.id)-Number(a.t.id));
+  const placeholder=linkedTenancyId==null?'<option value="">Select tenancy</option>':'';
+  return placeholder+rows.map(({t,name,past})=>{
+    const label=`${name} · ${roomLabel(t.room_id)} · #${t.id} · ${t.check_in||'—'} → ${stayEndDate(t)||'ongoing'}${past?' (past stay)':''}`;
+    return `<option value="${t.id}">${esc(label)}</option>`;
+  }).join('');
+}
+function showPaymentStayNotice(t){
+  const notice=$('#payment-stay-notice');
+  const group=bookingGroupId(t);
+  const others=t?.tenant_id?tenantStaysOnProperty(t.tenant_id).filter(x=>
+    Number(x.id)!==Number(t.id)&&isPaymentEntryTenancy(x)&&(!group||bookingGroupId(x)!==group)
+    &&rangesEffectivelyIdentical(x.check_in,stayEndDate(x),t.check_in,stayEndDate(t))):[];
+  const labels=others.map(x=>`#${x.id} (${roomLabel(x.room_id)})`).join(', ');
+  notice.textContent=others.length
+    ?`Selected #${t.id} (${roomLabel(t.room_id)}). This tenant also has a stay for the same dates at ${labels}. Check the room and payment history before saving.`:'';
+  notice.classList.toggle('hidden',!others.length);
+}
+function paymentEntryActionError(a,t){
+  if(!a)return 'Payment Action not found. Refresh and try again.';
+  if(!isPaymentEntryTenancy(t)||Number(a.tenancy_id)!==Number(t.id))return 'The linked tenancy is unavailable or outside the selected property. Refresh and review the booking.';
+  if(a.property_id!=null&&Number(a.property_id)!==Number(state.propertyId))return 'Payment Action belongs to another property.';
+  if(a.tenant_id!=null&&Number(a.tenant_id)!==Number(t.tenant_id))return 'Payment Action tenant does not match the linked tenancy. Review the source booking.';
+  if(String(a.action_type||'rent_due').toLowerCase()==='deposit')return 'Use Bond & Refund to record deposit payments.';
+  if(!['open','due_soon','overdue','partially_paid'].includes(paymentActionLiveStatus(a))||!(actionRemainingAmount(a)>0.009))return 'This Payment Action has no outstanding amount. Review the payment history.';
+  return '';
+}
 function openPayment(tenancyId,actionId){
   if(!canEdit())return;
+  const hasAction=actionId!=null&&actionId!=='';
+  const a=hasAction?findActionById(actionId):null;
+  const linkedId=hasAction?a?.tenancy_id:tenancyId;
+  const linked=state.tenancies.find(x=>Number(x.id)===Number(linkedId));
+  if(hasAction){
+    const issue=paymentEntryActionError(a,linked);
+    if(issue){alert(issue);return;}
+  }else if(tenancyId&&!isPaymentEntryTenancy(linked)){alert('Tenancy is unavailable. Refresh and review the booking.');return;}
   const f=$('#payment-form');f.reset();f.elements.id.value='';
-  f.elements.payment_action_id.value=actionId!=null&&actionId!==''?String(actionId):'';
+  f.elements.payment_action_id.value=hasAction?String(a.id):'';
   f.elements.idempotency_key.value='';
-  f.elements.tenancy_id.innerHTML=tenancyOptions();
-  if(tenancyId)f.elements.tenancy_id.value=String(tenancyId);
+  f.elements.tenancy_id.innerHTML=paymentEntryOptions({linkedTenancyId:hasAction?linkedId:null});
+  if(linkedId)f.elements.tenancy_id.value=String(linkedId);
   f.elements.received_date.value=today();
   f.elements.payment_method.value='Cash';
   bindPaymentMethodCurrency(f);
   syncPaymentCurrencyFromMethod(f,{force:true});
   const t=state.tenancies.find(x=>Number(x.id)===Number(f.elements.tenancy_id.value));
   applyPaymentPeriodDefaults(f,t,{force:true,fillAmount:true});
+  showPaymentStayNotice(t);
   const ctx=$('#payment-action-context');
-  const a=actionId!=null&&actionId!==''?findActionById(actionId):null;
   if(a&&t){
     const rem=actionRemainingAmount(a);
     const br=stayChargeBreakdown(t);
-    f.elements.amount.value=rem>0?rem:(f.elements.amount.value||'');
+    f.elements.amount.value=rem;
+    // Payment actions have no currency column; AUD is the rent default. Honour an existing explicit marker.
+    const actionCurrency=paymentCurrency(a);
+    f.elements.currency.value=actionCurrency;
     ctx.classList.remove('hidden');
-    ctx.innerHTML=`<b>From Payment Action</b> · remaining <b>${money(rem)}</b><div class="muted small">${esc(br.label)}</div>`;
+    ctx.innerHTML=`<b>From Payment Action</b> · remaining <b>${money(rem,actionCurrency)}</b><div class="muted small">${esc(br.label)}</div>`;
     f.elements.idempotency_key.value=paymentIdempotencyKey(a.id,f.elements.amount.value,f.elements.received_date.value,f.elements.period_start.value,f.elements.period_end.value);
   }else{
     ctx.classList.add('hidden');ctx.innerHTML='';
   }
   $('#payment-dialog-title').textContent=a?'Record payment for Payment Action':'Record rent payment';
   $('#payment-error').classList.add('hidden');
-  f.elements.tenancy_id.onchange=()=>{
+  f.elements.tenancy_id.onchange=hasAction?null:()=>{
     const tt=state.tenancies.find(x=>Number(x.id)===Number(f.elements.tenancy_id.value));
     applyPaymentPeriodDefaults(f,tt,{force:true,fillAmount:true});
+    showPaymentStayNotice(tt);
   };
   $('#payment-dialog').showModal();
 }
@@ -5070,6 +5176,7 @@ function openEditPayment(id){
   f.elements.payment_action_id.value='';
   f.elements.idempotency_key.value='';
   $('#payment-action-context').classList.add('hidden');
+  showPaymentStayNotice(null);
   $('#payment-dialog-title').textContent='Edit Payment';
   $('#payment-error').classList.add('hidden');
   f.elements.tenancy_id.onchange=null;
@@ -6205,11 +6312,12 @@ $('#payment-form').onsubmit=async e=>{
   const tid=Number(fd.get('tenancy_id'));
   const t=state.tenancies.find(x=>Number(x.id)===tid);
   const actionIdRaw=fd.get('payment_action_id');
-  const actionId=actionIdRaw&&!String(actionIdRaw).startsWith('virtual')?Number(actionIdRaw):null;
-  let action=actionId?findActionById(actionId):null;
-  if(actionIdRaw&&String(actionIdRaw).startsWith('virtual')){
-    try{action=await ensurePersistedAction(findActionById(actionIdRaw)||virtualPaymentAction(t))}catch(ex){err.textContent=ex.message;err.classList.remove('hidden');return}
-  }
+  let action=actionIdRaw?findActionById(actionIdRaw):null;
+  // Guard before any financial write, including persisting a virtual action.
+  const editId=Number(fd.get('id')||0);
+  const issue=actionIdRaw?paymentEntryActionError(action,t):(!editId&&!isPaymentEntryTenancy(t)?'Select a valid tenancy on this property.':'');
+  if(issue){err.textContent=issue;err.classList.remove('hidden');return;}
+  if(!t){err.textContent='Linked tenancy not found. Refresh and try again.';err.classList.remove('hidden');return;}
   let period_start=String(fd.get('period_start')||'').trim()||null;
   let period_end=String(fd.get('period_end')||'').trim()||null;
   // Covered Period is optional — do not auto-invent dates on save (staff may add later via Edit).
@@ -6223,15 +6331,23 @@ $('#payment-form').onsubmit=async e=>{
   if(!Number.isFinite(amount)||amount<=0){err.textContent='Enter a valid amount greater than zero.';err.classList.remove('hidden');return}
   const received_date=fd.get('received_date')||today();
   if(!received_date){err.textContent='Received date is required.';err.classList.remove('hidden');return}
-  const editId=Number(fd.get('id')||0);
   const previous=editId?(state.payments.find(x=>Number(x.id)===editId)||null):null;
   if(editId&&!previous){err.textContent='Payment not found — it may already have been deleted.';err.classList.remove('hidden');return}
+  if(action?.virtual||String(actionIdRaw).startsWith('virtual')){
+    try{action=await ensurePersistedAction(action)}catch(ex){err.textContent=ex.message;err.classList.remove('hidden');return}
+    if(!(Number(action?.id)>0)||Number(action.tenancy_id)!==tid){
+      err.textContent='Could not verify the saved Payment Action. Refresh before retrying.';err.classList.remove('hidden');return;
+    }
+    // Retry a failed payment against this saved action, without creating another one.
+    if(!state.paymentActions.some(x=>Number(x.id)===Number(action.id)))state.paymentActions.push(action);
+    f.elements.payment_action_id.value=String(action.id);
+  }
   // Always derive key from current fields for new payments (avoids stale key after amount edits).
   const idem=editId
     ?(String(fd.get('idempotency_key')||'').trim()||null)
     :paymentIdempotencyKey(action?.id,amount,received_date,period_start,period_end);
   // Double-click / retry protection — do not insert a second rent_payments row.
-  const existing=!editId&&idem?findPaymentByIdempotencyKey(idem):null;
+  const existing=!editId&&idem?findPaymentByIdempotencyKey(idem,tid,currency):null;
   if(existing){
     try{if(action)await reconcilePaymentAction(action,{payment:existing})}catch(_){}
     f.reset();f.elements.id.value='';f.elements.payment_action_id.value='';f.elements.idempotency_key.value='';
@@ -6270,10 +6386,8 @@ $('#payment-form').onsubmit=async e=>{
     }else{
       const created=await insert('rent_payments',row);
       payment=created?.[0]||{...row};
-      const already=(state.payments||[]).some(p=>{
-        if(payment.id!=null&&Number(p.id)===Number(payment.id))return true;
-        return idem&&String(p.notes||'').includes(`IDEMPOTENCY_KEY:${idem}`);
-      });
+      const already=(payment.id!=null&&state.payments.some(p=>Number(p.id)===Number(payment.id)))
+        ||findPaymentByIdempotencyKey(idem,tid,currency);
       if(!already)state.payments.push(payment);
     }
   }catch(ex){

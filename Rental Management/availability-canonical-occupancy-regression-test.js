@@ -425,5 +425,73 @@ check('Future ongoing stay blocks from arrival, while closed or void stays relea
   assert(!sandbox.stayBlocksDate({ ...t, notes: 'ADMIN_VOID:1' }, '2026-10-03'), 'void note releases room');
 });
 
-console.log(`\n${passed} checks passed`);
-if (process.exitCode) process.exit(1);
+async function checkAvailabilityRefresh(){
+  seedBase();
+  const state=sandbox.state;
+  const old={id:7001,room_id:105,tenant_id:20,status:'active',tenancy_type:'short_term',
+    check_in:'2026-09-03',check_out:'2026-09-17'};
+  const ongoing={...old,check_out:null};
+  state.tenancies=[old];
+  state.page='overview';
+  state.availabilityMode='calendar';
+  const nodes=new Map();
+  sandbox.document.querySelector=key=>{
+    if(!nodes.has(key))nodes.set(key,el());
+    return nodes.get(key);
+  };
+  const content=sandbox.document.querySelector('#content');
+  const mode={dataset:{amode:'vacancy'}};
+  sandbox.document.querySelectorAll=s=>s==='[data-amode]'?[mode]:[];
+  const apiCalls=[];
+  const snapshot={rooms:state.rooms,tenants:state.tenants,tenancies:[old]};
+  let deferred=null;
+  let fail=false;
+  sandbox.api=async(table,q,opts)=>{
+    apiCalls.push({table,opts});
+    if(table==='tenancies'&&deferred)return deferred;
+    if(table==='tenancies'&&fail)throw new Error('Offline');
+    return snapshot[table].map(row=>({...row}));
+  };
+  await sandbox.setPage('availability');
+  check('Opening Availability reads fresh occupancy data',()=>{
+    assert(apiCalls.length===3,'one read per occupancy table');
+    assert(!content.innerHTML.includes('FutureGuest'),'ended stay not displayed');
+  });
+  snapshot.tenancies=[ongoing];
+  await mode.onclick();
+  check('Switching to Vacancy reloads an externally continued stay',()=>{
+    assert(apiCalls.length===6,'new request made');
+    assert(content.innerHTML.includes('Current occupant: <b>FutureGuest</b>'),'updated occupant visible');
+    assert(content.innerHTML.includes('Refresh rooms'),'refresh available within page');
+    assert(content.innerHTML.includes('Availability · McGregor'),'property shown');
+    assert(sandbox.roomOccupiedOverlap(105,'2026-10-03','2026-10-10'),'finder uses same data');
+  });
+  fail=true;
+  await sandbox.document.querySelector('#refresh-availability').onclick();
+  check('Partial read failure hides availability and offers a retry',()=>{
+    assert(content.innerHTML.includes('retry-availability'),'retry offered');
+    assert(!content.innerHTML.includes('Available / Vacant'),'no false availability');
+    assert(state.tenancies[0].id===7001&&!state.tenancies[0].check_out,'previous snapshot not discarded');
+  });
+  fail=false;
+  await sandbox.document.querySelector('#retry-availability').onclick();
+  assert(content.innerHTML.includes('FutureGuest'),'retry succeeds');
+  let finish;
+  deferred=new Promise(resolve=>{finish=resolve});
+  const late=sandbox.refreshAvailability();
+  deferred=null;
+  state.propertyId=2;
+  snapshot.tenancies=[{...ongoing,id:7002,room_id:205,tenant_id:30}];
+  await sandbox.refreshAvailability();
+  finish([ongoing]);
+  await late;
+  check('Late response cannot replace another property or trigger financial writes',()=>{
+    assert(content.innerHTML.includes('CarindaleOnly')&&!content.innerHTML.includes('FutureGuest'),'property stays isolated');
+    assert(state.tenancies[0].id===7002,'newest snapshot wins');
+    assert(apiCalls.every(({table,opts})=>['tenants','tenancies','rooms'].includes(table)&&opts.method==='GET'&&opts.cache==='no-store'),'GET only');
+  });
+}
+checkAvailabilityRefresh().then(()=>{
+  console.log(`\n${passed} checks passed`);
+  if(process.exitCode)process.exit(1);
+}).catch(e=>{console.error(e);process.exit(1)});

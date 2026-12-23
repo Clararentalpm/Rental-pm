@@ -388,5 +388,42 @@ check('Open-ended current stay is NOT hidden from Vacancy View', () => {
   assert(sandbox.roomOccupiedOverlap(105, '2026-09-23', '2026-10-01') === true, 'blocks find-room');
 });
 
+check('Ongoing short-term guest occupies every calendar night until an end is set', () => {
+  seedBase();
+  const t = { id: 6001, tenant_id: 20, room_id: 105, tenancy_type: 'short_term',
+    status: 'active', check_in: '2026-09-01', check_out: null, confirmed_until: null,
+    rent_period: 'week', payment_cycle_weeks: 2 };
+  sandbox.state.tenancies = [t];
+  const summary = sandbox.roomAvailabilitySummary(105);
+  assert(summary.current[0]?.id === t.id && summary.openEndedCurrent, 'vacancy sees an ongoing occupant');
+  assert(!summary.slots.length, 'no free windows');
+  assert(sandbox.roomOccupiedOverlap(105, '2026-10-20', '2026-10-22'), 'find room blocks a later request');
+  assert(!sandbox.roomDateAvailable(105, '2026-10-20'), 'not a vacant day');
+  sandbox.state.availabilityMode = 'calendar';
+  const page = sandbox.availabilityPage();
+  const room = page.split('<div class="cal-cell room">Room 5</div>')[1].split('<div class="cal-cell room">')[0];
+  assert((room.match(/<b>FutureGuest<\/b>/g) || []).length === 90, 'guest label on all 90 days');
+  assert(!room.includes('cal-cell available'), 'no false green date in occupied room');
+  t.check_out = '2026-09-26';
+  t.check_out_time = '12:00';
+  assert(sandbox.stayBlocksDate(t, '2026-09-25'), 'night before checkout occupied');
+  assert(!sandbox.stayBlocksDate(t, '2026-09-26'), 'checkout night released');
+  assert(sandbox.roomDateAvailable(105, '2026-09-27'), 'day after checkout available');
+});
+
+check('Future ongoing stay blocks from arrival, while closed or void stays release the room', () => {
+  seedBase();
+  const t = { id: 6002, tenant_id: 20, room_id: 105, tenancy_type: 'short_term',
+    status: 'upcoming', check_in: '2026-10-02', check_out: null, confirmed_until: null };
+  sandbox.state.tenancies = [t];
+  assert(!sandbox.stayBlocksDate(t, '2026-10-01'), 'prior night free');
+  assert(sandbox.stayBlocksDate(t, '2026-10-02'), 'arrival night occupied');
+  assert(sandbox.stayBlocksDate(t, '2026-10-03'), 'later night occupied');
+  for (const status of ['cancelled', 'historical', 'admin_void', 'no_show']) {
+    assert(!sandbox.stayBlocksDate({ ...t, status }, '2026-10-03'), 'closed status ' + status);
+  }
+  assert(!sandbox.stayBlocksDate({ ...t, notes: 'ADMIN_VOID:1' }, '2026-10-03'), 'void note releases room');
+});
+
 console.log(`\n${passed} checks passed`);
 if (process.exitCode) process.exit(1);

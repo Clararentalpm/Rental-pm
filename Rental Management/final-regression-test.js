@@ -468,7 +468,8 @@ assert('E router case income -> incomePage', /case\s+['"]income['"]\s*:\s*html\s
 assert('E router case payments -> paymentsPage', /case\s+['"]payments['"]\s*:\s*html\s*=\s*paymentsPage\(\)/.test(html));
 // Totals from paid only: 175+220=395 (status open excluded)
 assert('E income total includes paid amounts', /395|\$395/.test(incomeHtml.replace(/,/g, '')));
-assert('E income source filters paid status', /status.*paid|paid.*status/i.test(String(sandbox.incomePage)));
+const incomeSummary=sandbox.rentalIncomeSummary();
+assert('E only paid rows enter totals and history',incomeSummary.allTime.AUD===395&&incomeSummary.receipts.length===2&&incomeSummary.receipts.every(p=>p.status==='paid'));
 
 console.log('\n=== F. Data integrity ===');
 seed();

@@ -90,18 +90,34 @@ dialog{border:0;border-radius:18px;padding:0;width:min(780px,calc(100vw - 30px))
 </style><style>
 .income-dashboard{padding:24px}.income-kpis{display:grid!important;grid-template-columns:repeat(5,minmax(0,1fr))!important;gap:14px!important;margin:22px 0 30px!important}.income-kpis .metric{min-height:132px;padding:20px;border:1px solid var(--line);border-radius:14px;background:#fff}.income-kpis .metric span{font-size:13px;font-weight:750;color:var(--muted);text-transform:uppercase;letter-spacing:.025em}.income-kpis .metric strong{display:block;font-size:28px;margin:12px 0 8px}.income-kpis .metric small{color:var(--muted)}.income-kpis .income-total{border-top:4px solid var(--green);background:#fbfefd}.income-history-head{margin-top:8px}@media(max-width:1150px){.income-kpis{grid-template-columns:repeat(2,1fr)!important}}@media(max-width:650px){.income-kpis{grid-template-columns:1fr!important}}
 </style><style>
-.income-page-only{display:block;width:100%}
-.income-hero{padding:24px 26px;margin-bottom:16px;border:1px solid var(--line);border-radius:16px;background:#fff}
+.income-page-only{min-width:0;display:block;width:100%}
+.income-hero{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin:0 0 18px}
 .income-hero h2{font-size:28px;margin:5px 0 4px}.income-hero p{margin:0;color:var(--muted)}
 .eyebrow{font-size:11px;font-weight:800;letter-spacing:.12em;color:var(--green)}
-.income-card-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;margin-bottom:18px}
-.income-card{min-height:150px;padding:20px;border:1px solid var(--line);border-radius:16px;background:#fff;box-shadow:0 2px 8px rgba(15,23,42,.04)}
-.income-card.primary{border-top:5px solid var(--green)}
-.income-label{min-height:38px;font-size:13px;font-weight:800;line-height:1.35;color:#536171}
-.income-value{font-size:30px;font-weight:850;letter-spacing:-.03em;margin:14px 0 9px;color:#15202b}
-.income-note{font-size:12px;color:var(--muted)}.income-history{margin-top:0}
-@media(max-width:1150px){.income-card-grid{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:650px){.income-card-grid{grid-template-columns:1fr}.income-card{min-height:125px}}
+.income-card-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;min-width:0}
+.income-page-only .income-card-grid{margin-bottom:16px}
+.income-card{padding:18px 20px;border:1px solid var(--line);border-radius:16px;background:#fff;box-shadow:0 2px 8px rgba(15,23,42,.04)}
+.income-card.primary{border-top:4px solid var(--green)}
+.income-card.ytd{border-top:4px solid var(--accent)}
+.income-card.estimate{border-top:4px solid var(--purple);background:#fbfaff}
+.estimate .income-label,.estimate .income-value{color:#5936a2}
+.income-label{font-size:14px;font-weight:750;line-height:1.35;color:#475467}
+.income-value{font-size:clamp(21px,2vw,30px);font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.025em;margin:8px 0;color:var(--ink);overflow-wrap:anywhere}
+.income-note{font-size:13px;line-height:1.5;color:var(--muted)}
+.income-undated{color:var(--amber);margin-top:4px}
+.income-page-only .panel-head,.income-page-only .view-switch{flex-wrap:wrap}
+.income-history table,.income-compare table{min-width:0}
+.income-compare td:not(:first-child),.income-compare th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
+.income-compare tfoot{background:var(--greenSoft);font-weight:800}
+.income-compare .table-wrap{margin:14px 0}
+.income-compare .income-note{font-weight:400}
+.income-method{color:#475467;margin:14px 0 18px;font-size:13px;line-height:1.55}
+.income-method summary{cursor:pointer;font-weight:700;color:var(--accent)}
+.income-method p{max-width:85ch;margin:6px 0}
+.income-page-only .panel-head{gap:12px}
+.income-page-only .income-value,.metric strong{overflow-wrap:anywhere}
+@media(min-width:951px){.metrics .open-bond-metric{grid-column:span 2}}
+@media(max-width:800px){.income-card-grid{grid-template-columns:1fr}.income-card{padding:14px 16px}.income-value{font-size:24px;margin:5px 0}.income-compare table{min-width:650px}}
 </style>
 <style>
 /* Multi-room inspection chips + multi-select; multi-segment stay cards */
@@ -577,7 +593,10 @@ async function raw(path,opts={},auth=true){
   try{
     const headers={apikey:SB_KEY,'Content-Type':'application/json',...(opts.headers||{})};
     headers.Authorization=`Bearer ${auth?(s?.access_token||SB_KEY):SB_KEY}`;
-    return await parse(await fetch(SB_URL+path,{...opts,headers,signal:t.c.signal}));
+    const {onHeaders,...request}=opts;
+    const response=await fetch(SB_URL+path,{...request,headers,signal:t.c.signal});
+    if(response.ok&&onHeaders)onHeaders(response.headers);
+    return await parse(response);
   }catch(e){if(e.name==='AbortError')throw new Error('Request timed out. Please wait and retry once.');throw e}finally{t.done()}
 }
 async function signIn(email,password){const data=await raw('/auth/v1/token?grant_type=password',{method:'POST',body:JSON.stringify({email,password})},false);saveSession(data);return data}
@@ -595,7 +614,36 @@ async function refreshSession(){
   return __refreshSessionPromise;
 }
 async function api(table,query='',opts={}){let s=getSession();if(!s?.access_token)throw new Error('Not signed in.');if(s.expires_at&&Date.now()/1000>Number(s.expires_at)-60)await refreshSession();return raw(`/rest/v1/${table}${query?'?'+query:''}`,opts,true)}
-const select=(t,q='')=>api(t,q,{method:'GET',headers:{Accept:'application/json'}});
+// A single API response can stop at the server's row limit. Walk the IDs for
+// rent and stay history, and never replace the previous snapshot with half a read.
+async function select(table,query='',{allById=false}={}){
+  const opts={method:'GET',headers:{Accept:'application/json'}};
+  if(!allById)return api(table,query,opts);
+  const rows=[],limit=500;
+  let last=null,expected=null;
+  for(;;){
+    const cursor=last==null?'':'&id=gt.'+last;
+    // Ask once for the exact total. A server may cap pages below our requested size.
+    if(last==null){
+      opts.headers.Prefer='count=exact';
+      opts.onHeaders=headers=>{
+        const match=headers?.get?.('Content-Range')?.match(/\/(\d+)$/);
+        expected=match?Number(match[1]):null;
+      };
+    }else{
+      delete opts.headers.Prefer;
+      delete opts.onHeaders;
+    }
+    const page=await api(table,'select=*&order=id.asc&limit='+limit+cursor,{...opts,cache:'no-store'});
+    if(!Array.isArray(page))throw Error('Incomplete history');
+    if(last!=null&&page.length&&Number(page[0].id)<=last)throw Error('History did not advance');
+    rows.push(...page);
+    if(expected==null?page.length<limit:rows.length===expected)return rows;
+    if(!page.length||(expected!=null&&rows.length>expected))throw Error('History changed. Please refresh.');
+    last=Number(page[page.length-1].id);
+    if(!Number.isSafeInteger(last))throw Error('Missing history ID');
+  }
+}
 const insert=(t,row)=>api(t,'',{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify(row)});
 const patch=(t,filter,row)=>api(t,filter,{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify(row)});
 /** True only when PostgREST/Postgres says the relation itself is absent — not RLS/auth/network. */
@@ -3095,7 +3143,7 @@ async function runPaymentActionReconcile({silent=false}={}){
     if(!state.paymentActionsError){
       const [actions,pays,hist]=await Promise.all([
         select('payment_actions','select=*&order=due_date.asc,id.asc'),
-        select('rent_payments','select=*&order=id'),
+        select('rent_payments','',{allById:true}),
         select('payment_action_history','select=*&order=changed_at.desc&limit=500')
       ]);
       state.paymentActions=actions||state.paymentActions;
@@ -3367,9 +3415,9 @@ async function loadAll(){
     select('properties','select=*&order=id'),
     select('rooms','select=*&order=property_id,room_no'),
     select('tenants','select=*&order=id'),
-    select('tenancies','select=*&order=id'),
+    select('tenancies','',{allById:true}),
     select('bonds','select=*&order=id'),
-    select('rent_payments','select=*&order=id'),
+    select('rent_payments','',{allById:true}),
     select('profiles','select=*'),
     select('room_profiles','select=*'),
     select('room_price_history','select=*&order=created_at.desc'),
@@ -3383,6 +3431,7 @@ async function loadAll(){
   ];
   const keys=['properties','rooms','tenants','tenancies','bonds','payments','profiles','roomProfiles','priceHistory','activity','bondEvents','bondRefundEvents','viewings','paymentActions','paymentActionHistory','bookingEvents'];
   const rs=await Promise.allSettled(req);let errs=[];
+  state.incomeUnavailable=rs.some((r,i)=>r.status==='rejected'&&['properties','rooms','tenancies','payments'].includes(keys[i]));
   state.viewingsError='';
   state.paymentActionsError='';
   rs.forEach((r,i)=>{
@@ -3417,7 +3466,7 @@ async function loadAll(){
   $('#me').textContent=`${state.me.display_name||'Staff'} · ${state.me.role||'account'} · full access`;
   $('#new-stay').classList.toggle('hidden',!canEdit());
   // Authorised holders: non-destructive payment-action reconcile (no new payments created).
-  if(canEdit()){try{await softReconcileOpenActions()}catch(_){}}
+  if(canEdit()&&!state.incomeUnavailable){try{await softReconcileOpenActions()}catch(_){}}
   // Carindale R3/R4: display SoT is roomIsEnsuite / roomBathroomTypeDisplay — NO auto PATCH on load.
   // Persist stored flags only via supabase_carindale_ensuite_rooms_fix.sql (manual).
   renderChrome();
@@ -3433,8 +3482,9 @@ function renderChrome(){
   $('#property-tabs').innerHTML=tabs+add;
   $$('#property-tabs [data-prop]').forEach(b=>b.onclick=()=>{
     const next=Number(b.dataset.prop);
-    if(Number(state.propertyId)===next)return;
+    if(Number(state.propertyId)===next&&!(state.page==='income'&&state.incomeCompare==='all'))return;
     state.propertyId=next;
+    state.incomeCompare='property';
     // Clear prior-property UI filters so McGregor→Carindale cannot leave stale state.
     state.tenantSearch='';
     state.tenantFilter='current';
@@ -3459,6 +3509,7 @@ function renderChrome(){
   const ap=$('#add-property-tab');if(ap)ap.onclick=()=>openAddProperty();
 }
 function setPage(p){
+ if(p!=='income')state.incomeCompare='property';
  state.page=p;
  const names={overview:'Overview',tenants:'Tenants',viewings:'Inspections',rooms:'Room Profiles',availability:'Availability',payments:'Payments',income:'Income',bonds:'Bond & Refund',pricing:'Price History',staff:'Staff Access',history:'History'};
  $('#title').textContent=names[p]||'Rental PM';
@@ -3470,10 +3521,11 @@ function setPage(p){
 
 function tip(text){return `<span class="kpi-tip" title="${esc(text)}">?</span>`}
 function isRentalCashPayment(p){
-  const st=String(p?.status||'').toLowerCase();
-  if(['unpaid','void','cancelled','canceled','refunded'].includes(st))return false;
-  if(isDepositPayment(p))return false; // booking deposits are not rental income
-  return !!(p?.received_date||p?.received_date);
+  if(String(p?.status||'').trim().toLowerCase()!=='paid'||!Number.isFinite(Number(p.amount))||Number(p.amount)<=0)return false;
+  const type=String(parseNoteMarker(p.notes,'PAYMENT_TYPE')||'').toLowerCase();
+  if(type&&!['rent','rental','rent_payment','rent_advance'].includes(type))return false;
+  // Some older inspection deposits have only the original idempotency key.
+  return !/^viewing-deposit-/i.test(parseNoteMarker(p.notes,'IDEMPOTENCY_KEY')||'');
 }
 function weeklyEquivalentRent(t){
   if(!t||isCancelledOrNoShow(t))return 0;
@@ -3497,22 +3549,41 @@ function weekBounds(d=today()){
   const ymd=dt=>`${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}`;
   return {start:ymd(w0), end:ymd(w1)};
 }
-function propertyRentalPayments(){
-  const ids=new Set(scopedTenancies().map(t=>Number(t.id)));
-  return (state.payments||[]).filter(p=>ids.has(Number(p.tenancy_id))&&isRentalCashPayment(p));
+// Sum minor units so changing the order of payments cannot change a total.
+function incomeTotals(rows){
+  const cents={AUD:0,CNY:0};
+  for(const row of rows)cents[paymentCurrency(row)]+=Math.round(Number(row.amount)*100);
+  return {AUD:cents.AUD/100,CNY:cents.CNY/100};
+}
+function scaleIncome(totals,factor){
+  const scale=v=>Math.round(Math.round(v*100)*factor)/100;
+  return {AUD:scale(totals.AUD),CNY:scale(totals.CNY)};
+}
+function rentalIncomeSummary(propertyId=state.propertyId,asOf=today()){
+  const payments=scopedPayments(propertyId).filter(p=>isRentalCashPayment(p)&&(!p.received_date||p.received_date<=asOf));
+  // A confirmed receipt without a date counts once in the lifetime figure only.
+  const receipts=payments.filter(p=>p.received_date);
+  const undated=incomeTotals(payments.filter(p=>!p.received_date));
+  const firstDate=receipts.reduce((first,p)=>!first||p.received_date<first?p.received_date:first,null);
+  const cutoff=addDays(asOf,-364);
+  const windowStart=firstDate&&firstDate<cutoff?cutoff:firstDate;
+  const days=windowStart?1+Math.round((parseLocalDateOnly(asOf)-parseLocalDateOnly(windowStart))/86400000):0;
+  const since=start=>incomeTotals(receipts.filter(p=>p.received_date>=start));
+  const year=since(asOf.slice(0,4)+'-01-01');
+  const month=since(asOf.slice(0,7)+'-01');
+  const week=since(weekBounds(asOf).start);
+  // Wait for a full four-week rent cycle. Include vacant days in the average.
+  const annual=days>=28?scaleIncome(since(windowStart),365/days):null;
+  return {asOf,allTime:incomeTotals(payments),undated,receipts,year,month,week,annual,firstDate,windowStart,days};
 }
 function contractedWeeklyRentRoll(){
   return scopedTenancies()
     .filter(t=>tenancyKind(t)==='current'&&!isCancelledOrNoShow(t)&&isPaymentGroupPrimary(t))
     .reduce((s,t)=>s+weeklyEquivalentRent(t),0);
 }
-function actualRentalIncomeInRange(start,end){
-  return propertyRentalPayments()
-    .filter(p=>{
-      const d=p.received_date||p.received_date;
-      return d&&d>=start&&d<=end;
-    })
-    .reduce((s,p)=>s+Number(p.amount||0),0);
+function actualRentalIncomeInRange(start,end,currency='AUD'){
+  const {receipts}=rentalIncomeSummary();
+  return incomeTotals(receipts.filter(p=>p.received_date>=start&&p.received_date<=end))[currency];
 }
 function projectedIncomeNextDays(days){
   const start=today(), end=addDays(start,days);
@@ -3564,7 +3635,7 @@ function demandSignal(stats){
   if(stats.occupancyPct<=0.55 || stats.vacancyPct>=0.40)return {label:'Weak demand',cls:'demand-weak'};
   return {label:'Normal demand',cls:'demand-normal'};
 }
-function monthlyPerformanceRows(year){
+function monthlyPerformanceRows(year,receipts=rentalIncomeSummary().receipts){
   const y=String(year||today().slice(0,4));
   const rows=[];
   for(let m=1;m<=12;m++){
@@ -3574,11 +3645,11 @@ function monthlyPerformanceRows(year){
     const end=`${endDate.getFullYear()}-${String(endDate.getMonth()+1).padStart(2,'0')}-${String(endDate.getDate()).padStart(2,'0')}`;
     if(start>today())break;
     const cappedEnd=end>today()?today():end;
-    const income=actualRentalIncomeInRange(start,cappedEnd);
+    const income=incomeTotals(receipts.filter(p=>p.received_date>=start&&p.received_date<=cappedEnd));
     const occ=occupancyStats(start,cappedEnd);
     const stays=scopedTenancies().filter(ten=>!isCancelledOrNoShow(ten)&&ten.check_in&&ten.check_in<=cappedEnd&&(ten.check_out||ten.confirmed_until||'9999')>=start).length;
-    const avgRate=occ.occupied?income/occ.occupied:0;
-    const revpar=revenuePerAvailableRoom(income,occ);
+    const avgRate=scaleIncome(income,occ.occupied?1/occ.occupied:0);
+    const revpar=scaleIncome(income,occ.available?1/occ.available:0);
     const demand=demandSignal(occ);
     rows.push({key:`${y}-${mm}`,label:endDate.toLocaleString('en-AU',{month:'short',year:'numeric'}),income,occupancyPct:occ.occupancyPct,vacancyDays:occ.vacant,stays,avgRate,available:occ.available,revpar,demand});
   }
@@ -3616,20 +3687,17 @@ function overviewPage(){
   const departures=upcomingDepartures(7);
   const overdue=displayPaymentActions('overdue');
   const bondsToRefund=bondsOnRefundWatch(7);
-  const wb=weekBounds();
+  const income=rentalIncomeSummary();
+  const wb=weekBounds(income.asOf);
   const rentRoll=contractedWeeklyRentRoll();
-  const actualWeek=actualRentalIncomeInRange(wb.start,wb.end);
   const proj4=projectedIncomeNextDays(28);
   const monthStart=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-01`;
-  const monthEnd=monthEndDate.toISOString().slice(0,10);
-  const actualMonth=actualRentalIncomeInRange(monthStart,monthEnd);
+  const monthEnd=monthStart.slice(0,8)+monthEndDate.getDate();
   const projMonth=projectedIncomeNextDays(Math.max(1, monthEndDate.getDate()-now.getDate()+1));
-  const yearStart=`${now.getFullYear()}-01-01`;
-  const actualYear=actualRentalIncomeInRange(yearStart,today());
   const occNow=occupancyStats(today(),today());
   const fwd30=forwardBookedOccupancy(30), fwd60=forwardBookedOccupancy(60), fwd90=forwardBookedOccupancy(90);
   const demand=demandSignal(fwd30);
-  const revpar=revenuePerAvailableRoom(actualMonth, occupancyStats(monthStart,monthEnd));
+  const revpar=scaleIncome(income.month,1/occupancyStats(monthStart,monthEnd).available);
   const cards=rooms.map(r=>{
     // Source of truth: only currently-valid Stay/Booking rows for this room.
     const cur=currentOccupantsForRoom(r.id);
@@ -3692,19 +3760,19 @@ function overviewPage(){
     </article>`;
   }).join('');
   const viewRows=state.view==='current'?currentRows:state.view==='upcoming'?upcomingRows:historicalRows;
-  return `<div class="metrics">
+  return `${incomeHighlights(income)}
+  <div class="metrics">
     <div class="metric" style="border-top:4px solid var(--accent)" title="Count of rooms on the current property tab."><span>Rooms ${tip('Count of rooms on the current property tab.')}</span><strong>${rooms.length}</strong><small>${current.length} current tenancies</small></div>
     <div class="metric" style="border-top:4px solid var(--green)" title="Weekly equivalent of active rental agreements. Not cash received."><span>Contracted weekly rent roll ${tip('Weekly equivalent of active rental agreements. This is NOT actual cash received.')}</span><strong>${money(rentRoll)}</strong><small>active obligations · not cash</small></div>
-    <div class="metric" style="border-top:4px solid var(--green)" title="Rental payments actually received during the current week."><span>Actual rental income · this week ${tip('Rental payments actually received during the current Mon–Sun week. Bonds/refunds excluded.')}</span><strong>${money(actualWeek)}</strong><small>${fmtDate(wb.start)} → ${fmtDate(wb.end)}</small></div>
+    <div class="metric" style="border-top:4px solid var(--green)"><span>Rent received this week</span><strong>${incomeMoney(income.week)}</strong><small>${fmtDate(wb.start)} – ${fmtDate(income.asOf)}</small></div>
     <div class="metric" style="border-top:4px solid var(--purple)" title="Expected rental revenue from confirmed stays and active agreements over the next 4 weeks."><span>Projected rental income · next 4 weeks ${tip('Expected rental revenue from confirmed current agreements and upcoming/short stays over the next 28 days.')}</span><strong>${money(proj4)}</strong><small>confirmed stays &amp; agreements</small></div>
-    <div class="metric" style="border-top:4px solid var(--green)" title="Rental payments received this calendar month."><span>Actual income · this month ${tip('Rental payments received during the current calendar month.')}</span><strong>${money(actualMonth)}</strong><small>${now.toLocaleString('en-AU',{month:'long',year:'numeric'})}</small></div>
+    <div class="metric" style="border-top:4px solid var(--green)"><span>Rent received this month</span><strong>${incomeMoney(income.month)}</strong><small>${now.toLocaleString('en-AU',{month:'long',year:'numeric'})}</small></div>
     <div class="metric" style="border-top:4px solid var(--accent)" title="Expected remaining month income from confirmed obligations."><span>Projected income · rest of month ${tip('Expected rental revenue from confirmed stays/agreements through month end.')}</span><strong>${money(projMonth)}</strong><small>through ${fmtDate(monthEnd)}</small></div>
-    <div class="metric" style="border-top:4px solid var(--green)" title="Rental payments received year to date."><span>Actual income · this year ${tip('Rental payments received year-to-date.')}</span><strong>${money(actualYear)}</strong><small>${now.getFullYear()} YTD</small></div>
     <div class="metric" style="border-top:4px solid var(--purple)" title="Share of rooms occupied today."><span>Occupancy · current ${tip('Share of rooms occupied today on this property.')}</span><strong>${Math.round(occNow.occupancyPct*100)}%</strong><small>${occNow.occupied}/${occNow.available} room-days today</small></div>
     <div class="metric" style="border-top:4px solid var(--amber)" title="Forward booked occupancy for the next 30/60/90 days."><span>Forward booked occupancy ${tip('Occupied room-days ÷ available room-days for the next 30 / 60 / 90 days.')}</span><strong>${Math.round(fwd30.occupancyPct*100)}% / ${Math.round(fwd60.occupancyPct*100)}% / ${Math.round(fwd90.occupancyPct*100)}%</strong><small>30 / 60 / 90 days · <span class="${demand.cls}">${demand.label}</span></small></div>
     <div class="metric" style="border-top:4px solid var(--amber)" title="Vacant room-days and vacancy percentage for the next 30 days."><span>Vacancy · next 30 days ${tip('Vacant room-days and vacancy % over the next 30 days.')}</span><strong>${fwd30.vacant} days</strong><small>${Math.round(fwd30.vacancyPct*100)}% vacant</small></div>
-    <div class="metric" style="border-top:4px solid var(--accent)" title="Actual monthly rental income divided by available room-days this month."><span>RevPAR · this month ${tip('Revenue per available room: actual monthly rental income ÷ available room-days this month.')}</span><strong>${money(revpar)}</strong><small>income ÷ available room-days</small></div>
-    <div class="metric" style="border-top:4px solid var(--amber)" title="Open bonds: remaining held &gt; 0, not fully refunded/forfeited. Currencies listed separately."><span>Open bonds ${tip('Bonds/deposits with remaining money still held (same Open classification as Bond page). AUD and CNY are never summed together.')}</span><strong>${openBonds}</strong><small>${esc(openBondTotalLabel)}</small></div>
+    <div class="metric" style="border-top:4px solid var(--accent)" title="Actual monthly rental income divided by available room-days this month."><span>RevPAR · this month ${tip('Revenue per available room: actual monthly rental income ÷ available room-days this month.')}</span><strong>${incomeMoney(revpar)}</strong><small>income ÷ available room-days</small></div>
+    <div class="metric open-bond-metric" style="border-top:4px solid var(--amber)" title="Open bonds: remaining held &gt; 0, not fully refunded/forfeited. Currencies listed separately."><span>Open bonds ${tip('Bonds/deposits with remaining money still held (same Open classification as Bond page). AUD and CNY are never summed together.')}</span><strong>${openBonds}</strong><small>${esc(openBondTotalLabel)}</small></div>
   </div>
   <div class="alert-grid">
     <div class="alert-card"><span class="muted small">Arrivals · next 7 days</span><strong>${arrivals.length}</strong><div class="small">${arrivals.map(t=>`${fmtDate(t.check_in)} ${esc(tenantBy(t.tenant_id)?.name||'')}`).join('<br>')||'None'}</div></div>
@@ -4027,11 +4095,11 @@ async function refreshStayView(){
     method:'GET',cache:'no-store',headers:{Accept:'application/json'}
   });
   try{
-    const reads={rooms:read('rooms','property_id,room_no'),tenants:read('tenants'),tenancies:read('tenancies')};
+    const reads={rooms:read('rooms','property_id,room_no'),tenants:read('tenants'),tenancies:select('tenancies','',{allById:true})};
     if(page!=='availability')reads.bonds=read('bonds');
     // Keep the financial history used by the Tenants actions in the same snapshot.
     if(page==='tenants'){
-      reads.payments=read('rent_payments');
+      reads.payments=select('rent_payments','',{allById:true});
       reads.paymentActions=read('payment_actions','due_date.asc,id.asc');
       reads.bookingEvents=read('booking_financial_events','created_at.desc');
     }
@@ -4300,37 +4368,118 @@ function paymentsPage(){
   </div>
   ${rows.length?`<div class="table-wrap"><table><thead><tr><th>Received</th><th>Tenant</th><th>Room</th><th>Amount</th><th>Covered period</th><th>Method</th><th>Status</th><th>Notes</th><th>Actions</th></tr></thead><tbody>${rows.map(p=>{const t=state.tenancies.find(x=>x.id===p.tenancy_id);const cur=paymentCurrency(p);const note=displayPaymentNotesOrDash(p);const periodLbl=(p.period_start||p.period_end)?`${fmtDate(p.period_start)} → ${fmtDate(p.period_end)}`:'<span class="muted">Not set</span>';return `<tr data-payment-row="${p.id}"><td>${fmtDate(p.received_date)}</td><td>${esc(tenantBy(t?.tenant_id)?.name||'')}</td><td>${esc(roomLabel(t?.room_id))}</td><td><b>${money(p.amount,cur)}</b><div class="muted small">${esc(cur==='CNY'?'RMB / CNY':'AUD')}</div></td><td>${periodLbl}</td><td>${esc(normalizePaymentMethod(p.payment_method))}</td><td>${badge(p.status||'recorded')}</td><td>${esc(note||'')}</td><td>${canEdit()?`<div class="tenant-actions" role="group" aria-label="Payment actions"><button type="button" class="btn ghost edit-payment" data-payment="${p.id}">Edit Payment</button><button type="button" class="btn ghost delete-payment" data-payment="${p.id}">Delete Payment</button></div>`:'—'}</td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty">No payments match these filters.</div>'}</section>`;
 }
-function incomeGroups(payments,mode){
- const g={};payments.filter(p=>p.status!=='unpaid'&&p.received_date).forEach(p=>{const d=new Date(p.received_date+'T12:00:00');let k,l;if(mode==='yearly'){k=String(d.getFullYear());l=k}else if(mode==='monthly'){k=p.received_date.slice(0,7);l=d.toLocaleString('en-AU',{month:'long',year:'numeric'})}else{const x=new Date(d),dw=(x.getDay()+6)%7;x.setDate(x.getDate()-dw);const y=new Date(x);y.setDate(x.getDate()+6);k=x.toISOString().slice(0,10);l=`${fmtDate(k)} → ${fmtDate(y.toISOString().slice(0,10))}`}(g[k]??={label:l,total:0}).total+=Number(p.amount||0)});return Object.entries(g).sort((a,b)=>b[0].localeCompare(a[0])).map(([key,v])=>({key,...v}))
+function incomeMoney(amounts,estimate=false){
+  if(!amounts||state.incomeUnavailable)return '—';
+  const currencies=amounts.CNY?(amounts.AUD?['AUD','CNY']:['CNY']):['AUD'];
+  return currencies.map(cur=>{
+    const value=amounts[cur];
+    const digits=estimate||Number.isInteger(value)?0:2;
+    const number=value.toLocaleString('en-AU',{minimumFractionDigits:digits,maximumFractionDigits:digits});
+    return (cur==='AUD'?'A$':'CNY ')+number;
+  }).join('<br>');
+}
+function incomeCard(label,amounts,note,style=''){
+  return `<article class="income-card ${style}">
+    <div class="income-label">${label}</div>
+    <div class="income-value">${incomeMoney(amounts,style==='estimate')}</div>
+    <div class="income-note">${note}</div>
+  </article>`;
+}
+function annualBasis(s){
+  if(!s.days)return 'No dated rent received';
+  if(!s.annual)return `${s.days} of 28 days recorded. Estimate available after four weeks.`;
+  return s.days===365?'Rent received in the last 365 days':`${s.days} days of rent receipts, annualised`;
+}
+function undatedNote(s){
+  return s.undated.AUD||s.undated.CNY
+    ?`<div class="income-undated">Includes ${incomeMoney(s.undated)} without a receipt date</div>`:'';
+}
+function incomeHighlights(s,combined=false){
+  if(state.incomeUnavailable)return '<div role="alert" class="error">Rental income could not be loaded. Refresh to retry.</div>';
+  const start=s.firstDate?`First receipt on ${fmtDate(s.firstDate)}`:'No dated rent received';
+  const basis=combined?(s.annual?'Sum of the property estimates':'Waiting for four weeks of receipts at each property'):annualBasis(s);
+  return `<section class="income-card-grid" aria-label="Gross rental income">
+    ${incomeCard('All-time rent received',s.allTime,start+undatedNote(s),'primary')}
+    ${incomeCard('Year to date (YTD)',s.year,`1 Jan – ${fmtDate(s.asOf)}`,'ytd')}
+    ${incomeCard('Estimated annual rent',s.annual,basis,'estimate')}
+  </section>`;
+}
+function combinedRentalIncome(summaries,asOf){
+  const sum=key=>{
+    const total={AUD:0,CNY:0};
+    for(const currency of ['AUD','CNY']){
+      total[currency]=summaries.reduce((c,s)=>c+Math.round(s[key][currency]*100),0)/100;
+    }
+    return total;
+  };
+  return {asOf,firstDate:summaries.map(s=>s.firstDate).filter(Boolean).sort()[0]||null,
+    allTime:sum('allTime'),year:sum('year'),undated:sum('undated'),
+    annual:summaries.length&&summaries.every(s=>s.annual)?sum('annual'):null};
+}
+function incomeComparison(asOf){
+  const items=state.properties.map(p=>({name:p.name,summary:rentalIncomeSummary(p.id,asOf)}));
+  const total=combinedRentalIncome(items.map(x=>x.summary),asOf);
+  const amounts=s=>`<td>${incomeMoney(s.allTime)}</td><td>${incomeMoney(s.year)}</td><td>${incomeMoney(s.annual,true)}</td>`;
+  return `${incomeHighlights(total,true)}
+    <section class="panel income-compare">
+      <div class="panel-head"><h2>Rent by property</h2></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Property</th><th>All time</th><th>YTD</th><th>Annual estimate</th></tr></thead>
+        <tbody>${items.map(({name,summary:s})=>`<tr><td><b>${esc(name)}</b><div class="income-note">${s.firstDate?'Since '+fmtDate(s.firstDate):'No dated receipts'}${undatedNote(s)}</div></td>${amounts(s)}</tr>`).join('')}</tbody>
+        <tfoot><tr><td>All properties</td>${amounts(total)}</tr></tfoot>
+      </table></div>
+      <div class="income-note">We estimate each property separately, then add the estimates before rounding to whole dollars.</div>
+    </section>`;
+}
+function incomeGroups(receipts,mode){
+  const groups=new Map();
+  for(const p of receipts){
+    const d=p.received_date;
+    const key=mode==='yearly'?d.slice(0,4):mode==='monthly'?d.slice(0,7):weekBounds(d).start;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(p);
+  }
+  return [...groups.keys()].sort().reverse().map(key=>{
+    const label=mode==='yearly'?key:mode==='monthly'
+      ?parseLocalDateOnly(key+'-01').toLocaleString('en-AU',{month:'long',year:'numeric'})
+      :`${fmtDate(key)} – ${fmtDate(addDays(key,6))}`;
+    return {key,label,total:incomeTotals(groups.get(key))};
+  });
 }
 function incomePage(){
-  const ts=scopedTenancies(), ids=new Set(ts.map(t=>Number(t.id)));
-  const pays=state.payments.filter(p=>ids.has(Number(p.tenancy_id))&&String(p.status||'').toLowerCase()==='paid'&&p.received_date);
-  const now=parseLocalDateOnly(today(),12,0)||new Date(), dow=(now.getDay()+6)%7, w0=new Date(now); w0.setDate(now.getDate()-dow);
-  const w1=new Date(w0); w1.setDate(w0.getDate()+6);
-  const ymd=dt=>`${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}`;
-  const ws=ymd(w0), we=ymd(w1), ym=today().slice(0,7), yr=today().slice(0,4);
-  const total=pays.reduce((s,p)=>s+Number(p.amount||0),0);
-  const week=pays.filter(p=>p.received_date>=ws&&p.received_date<=we).reduce((s,p)=>s+Number(p.amount||0),0);
-  const month=pays.filter(p=>p.received_date.startsWith(ym)).reduce((s,p)=>s+Number(p.amount||0),0);
-  const year=pays.filter(p=>p.received_date.startsWith(yr)).reduce((s,p)=>s+Number(p.amount||0),0);
-  const elapsed=Math.max(1,(now.getDate()/7)), avg=month/elapsed;
-  const mode=state.incomeMode||'weekly', rows=incomeGroups(pays,mode);
+  const asOf=today(),now=parseLocalDateOnly(asOf);
+  const compare=state.incomeCompare==='all'&&state.properties.length>1;
+  const name=esc(property()?.name||'Property');
+  const header=`<section class="income-hero">
+    <div><div class="eyebrow">GROSS RENT · ${fmtDate(asOf)}</div><h2>Income Dashboard</h2>
+    <p>${compare?'All properties':name} · Before expenses</p></div>
+    ${state.properties.length>1?`<div class="view-switch" role="group" aria-label="Income scope">
+      <button class="${!compare?'active':''}" data-income-scope="property" aria-pressed="${!compare}">${name}</button>
+      <button class="${compare?'active':''}" data-income-scope="all" aria-pressed="${compare}">All properties</button>
+    </div>`:''}
+  </section>`;
+  const method=`<details class="income-method"><summary>How is income calculated?</summary>
+    <p>All time counts paid rent through today, including receipts without a date. Only dated receipts count towards YTD, the history and the annual estimate. Deposits and bonds are excluded. AUD and CNY are shown separately.</p>
+    <p>After 28 days, we divide rent received by calendar days since the first receipt and multiply by 365. We include vacant days and use at most the latest 365 days. Advance payments can affect short periods.</p>
+  </details>`;
+  if(state.incomeUnavailable)return `<div class="income-page-only">${header}${incomeHighlights(null)}</div>`;
+  if(compare)return `<div class="income-page-only">${header}${incomeComparison(asOf)}${method}</div>`;
+  const s=rentalIncomeSummary(state.propertyId,asOf);
+  const mode=state.incomeMode||'weekly',rows=incomeGroups(s.receipts,mode);
+  const average=scaleIncome(s.month,1/Math.max(1,now.getDate()/7));
   return `<div class="income-page-only">
-    <section class="income-hero">
-      <div><div class="eyebrow">PROPERTY PERFORMANCE · V6.5.2</div><h2>Income Dashboard</h2><p>${esc(property()?.name||'Property')} · Rental income received only</p></div>
-    </section>
+    ${header}
+    ${incomeHighlights(s)}
     <section class="income-card-grid">
-      <article class="income-card primary"><div class="income-label">General Income from Property</div><div class="income-value">${money(total)}</div><div class="income-note">Total rental income recorded</div></article>
-      <article class="income-card"><div class="income-label">As of This Week</div><div class="income-value">${money(week)}</div><div class="income-note">${fmtDate(ws)} – ${fmtDate(we)}</div></article>
-      <article class="income-card"><div class="income-label">Average Weekly Income</div><div class="income-value">${money(avg)}</div><div class="income-note">Current month to date</div></article>
-      <article class="income-card"><div class="income-label">Monthly Income</div><div class="income-value">${money(month)}</div><div class="income-note">${now.toLocaleString('en-AU',{month:'long',year:'numeric'})}</div></article>
-      <article class="income-card"><div class="income-label">Yearly Income</div><div class="income-value">${money(year)}</div><div class="income-note">${yr}</div></article>
+      ${incomeCard('This week',s.week,`${fmtDate(weekBounds(asOf).start)} – ${fmtDate(asOf)}`)}
+      ${incomeCard('This month',s.month,now.toLocaleString('en-AU',{month:'long',year:'numeric'}))}
+      ${incomeCard('Average weekly rent',average,'Current month to date')}
     </section>
+    ${method}
     <section class="panel income-history">
-      <div class="panel-head"><div><h3>Income History</h3><div class="muted small">Bond, deposit and refundable amounts are excluded.</div></div>
+      <div class="panel-head"><div><h3>Income History</h3><div class="muted small">Only payments with receipt dates are grouped here.</div></div>
       <div class="view-switch"><button class="${mode==='weekly'?'active':''}" data-imode="weekly">Weekly</button><button class="${mode==='monthly'?'active':''}" data-imode="monthly">Monthly</button><button class="${mode==='yearly'?'active':''}" data-imode="yearly">Yearly</button></div></div>
-      <div class="table-wrap"><table><thead><tr><th>Period</th><th>Rental Income Received</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x.label)}</td><td><b>${money(x.total)}</b></td></tr>`).join('')||'<tr><td colspan="2" class="muted">No rental income recorded.</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>Period</th><th>Rental Income Received</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x.label)}</td><td><b>${incomeMoney(x.total)}</b></td></tr>`).join('')||'<tr><td colspan="2" class="muted">No dated rent receipts yet.</td></tr>'}</tbody></table></div>
     </section>
 
     <section class="panel" style="margin-top:18px">
@@ -4339,7 +4488,7 @@ function incomePage(){
         <span class="muted small">Year ${now.getFullYear()}</span>
       </div></div>
       <div class="table-wrap"><table><thead><tr><th>Month</th><th>Actual rental income</th><th>Occupancy %</th><th>Vacancy days</th><th>Stays</th><th>Avg realized / occupied day</th><th>Available room-days</th><th>RevPAR</th><th>Demand</th></tr></thead><tbody>
-      ${monthlyPerformanceRows(now.getFullYear()).map(r=>`<tr><td>${esc(r.label)}</td><td><b>${money(r.income)}</b></td><td>${Math.round(r.occupancyPct*100)}%</td><td>${r.vacancyDays}</td><td>${r.stays}</td><td>${money(r.avgRate)}</td><td>${r.available}</td><td>${money(r.revpar)}</td><td><span class="${r.demand.cls}">${esc(r.demand.label)}</span></td></tr>`).join('')||'<tr><td colspan="9" class="muted">No history yet for this year.</td></tr>'}
+      ${monthlyPerformanceRows(now.getFullYear(),s.receipts).map(r=>`<tr><td>${esc(r.label)}</td><td><b>${incomeMoney(r.income)}</b></td><td>${Math.round(r.occupancyPct*100)}%</td><td>${r.vacancyDays}</td><td>${r.stays}</td><td>${incomeMoney(r.avgRate)}</td><td>${r.available}</td><td>${incomeMoney(r.revpar)}</td><td><span class="${r.demand.cls}">${esc(r.demand.label)}</span></td></tr>`).join('')||'<tr><td colspan="9" class="muted">No history yet for this year.</td></tr>'}
       </tbody></table></div>
       <div class="note" style="margin-top:12px"><b>How to read this:</b> High occupancy + low vacancy + rising realized rates = possible rent-increase signal. Low occupancy / high vacancy = caution against a rent increase. Demand labels use occupancy/vacancy thresholds only.</div>
     </section>
@@ -4611,6 +4760,7 @@ function render(){
   $$('.forfeit-from-action').forEach(b=>b.onclick=()=>openForfeitForTenancy(Number(b.dataset.tenancy)));
   $$('.refund-from-action').forEach(b=>b.onclick=()=>openRefundForTenancy(Number(b.dataset.tenancy)));
   $$('.view-action-history').forEach(b=>b.onclick=()=>openPaymentActionHistory(b.dataset.action));
+  $$('[data-income-scope]').forEach(b=>b.onclick=()=>{state.incomeCompare=b.dataset.incomeScope;render()});
   $$('[data-imode]').forEach(b=>b.onclick=()=>{state.incomeMode=b.dataset.imode;render()});
   const inv=$('#invite-staff');if(inv)inv.onclick=()=>{document.querySelector('#invite-form').reset();$('#invite-note').classList.add('hidden');$('#invite-error').classList.add('hidden');$('#invite-dialog').showModal()};
   $$('.delete-staff').forEach(b=>b.onclick=()=>deleteStaff(b.dataset.user));

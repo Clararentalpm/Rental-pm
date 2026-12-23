@@ -3858,9 +3858,9 @@ function reservedEnd(t){
   if(isOperationallyClosed(t))return t.check_in||null;
   if(t.check_out)return t.check_out;
   if(t.confirmed_until)return addDays(t.confirmed_until,1);
-  // Open-ended long-term only while still operationally live (not date-ended via other means).
-  if(t.tenancy_type==='long_term'&&!isOperationallyClosed(t)&&tenancyKind(t)!=='historical')return '9999-12-31';
-  return t.check_in||null;
+  // A live allocation without checkout has no upper bound, regardless of billing type.
+  // stayBlocksDate still checks the arrival date and excludes closed or void stays.
+  return null;
 }
 /**
  * Canonical occupancy interval in local ms:

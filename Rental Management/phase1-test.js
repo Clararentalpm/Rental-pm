@@ -53,7 +53,10 @@ if (/property\(\)\?\.name/.test(script) || /\$\{esc\(property\(\)\?\.name/.test(
   fail('Income page still calls property()');
 }
 
-if (/api\('rent_payments',\s*`id=eq\.\$\{id\}`/.test(script)) {
+// Check the DELETE itself, scoped to deletePayment. The ID is normalised before use.
+const deletion = script.match(/async function deletePayment\(id\)\{[\s\S]*?\n\}/)?.[0] || '';
+if (/const pid\s*=\s*Number\(id\)/.test(deletion) &&
+    /api\('rent_payments',\s*`id=eq\.\$\{pid\}`,\s*\{method:\s*'DELETE'\}/.test(deletion)) {
   pass('deletePayment targets rent_payments');
 } else {
   fail('deletePayment targets rent_payments');

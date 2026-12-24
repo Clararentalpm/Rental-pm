@@ -419,7 +419,9 @@ check('After checkout date Laura disappears automatically', () => {
   sandbox.today = () => FIXED_TODAY;
 });
 
-const outPath = path.join('/opt/cursor/artifacts', 'room-status-occupancy-regression-results.txt');
+const outDir = process.env.ARTIFACT_DIR || fs.mkdtempSync(path.join(require('os').tmpdir(), 'rental-room-status-'));
+fs.mkdirSync(outDir, {recursive:true});
+const outPath = path.join(outDir, 'room-status-occupancy-regression-results.txt');
 const summary = [
   `Room Status occupancy A–J · today fixed ${FIXED_TODAY}`,
   `${passed}/${results.length} passed`,

@@ -116,6 +116,25 @@ dialog{border:0;border-radius:18px;padding:0;width:min(780px,calc(100vw - 30px))
 .income-method p{max-width:85ch;margin:6px 0}
 .income-page-only .panel-head{gap:12px}
 .income-page-only .income-value,.metric strong{overflow-wrap:anywhere}
+.friday-rent{padding:18px 20px;margin-bottom:16px;border:1px solid #badccb;border-radius:16px;background:linear-gradient(115deg,#f0faf5,#fff 75%)}
+.friday-head,.friday-controls,.friday-subtotal{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.friday-rent h3{font-size:16px;margin:0 0 4px;color:#15573d}
+.friday-total{font-size:30px;line-height:1.25;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.friday-controls{gap:6px;justify-content:flex-start}
+.friday-controls button{padding:9px 12px;min-height:40px;color:var(--accent)}
+.friday-controls button:disabled{color:var(--muted);cursor:default;background:var(--bg)}
+.friday-subtotal{margin:16px 0 6px;font-weight:750}
+.friday-rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(138px,100%),1fr));gap:8px;margin:12px 0}
+.friday-room{border-radius:10px;background:#fff;border:1px solid var(--line);padding:10px 12px;overflow-wrap:anywhere}
+.friday-room b{font-size:19px;display:block;font-variant-numeric:tabular-nums;margin:3px 0}
+.friday-room.vacant{background:transparent;color:var(--muted)}
+.income-card-grid.received{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:620px){
+  .friday-rent{padding:14px}.friday-rooms{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .friday-controls{width:100%;gap:4px}.friday-controls button{padding:8px 9px}
+  .friday-room{padding:9px}
+}
+@media(max-width:420px){.income-card-grid.received{grid-template-columns:1fr}}
 @media(min-width:951px){.metrics .open-bond-metric{grid-column:span 2}}
 @media(max-width:800px){.income-card-grid{grid-template-columns:1fr}.income-card{padding:14px 16px}.income-value{font-size:24px;margin:5px 0}.income-compare table{min-width:650px}}
 </style>
@@ -1714,7 +1733,7 @@ function roomsAvailabilityNote(roomIds,start,end,opts={}){
 }
 function displayCleanNotes(notes){
   let n=String(notes||'');
-  for(const key of ['ROOM_IDS','BOOKING_GROUP','SEGMENT_INDEX','SEGMENT_COUNT','CALCULATED_RENT','RENT_OVERRIDE','RENT_OVERRIDE_BY','RENT_OVERRIDE_AT','RENT_OVERRIDE_NOTE','REMINDER_SENT','CANCEL_DATE','CANCEL_REASON','CANCELLED_BY','DEPOSIT_TREATMENT','RENT_TREATMENT','ORIGINAL_AMOUNT','PAYMENT_ID','AMOUNT_LOCKED','MANUAL_AMOUNT','PAYMENT_CURRENCY','ACTION_ID','IDEMPOTENCY_KEY','EXTRA_ROOM_FEE','TENANCY_ID','DEPOSIT_PAYMENT_ID','DEPOSIT_ACTION_ID','BOND_ID','LIFECYCLE','INSPECTION_COMPLETED','VIEWING_ID','SOURCE','PAYMENT_TYPE','BOND_REFERENCE']){
+  for(const key of ['RENT_HISTORY','CO_OCCUPANT','ROOM_IDS','BOOKING_GROUP','SEGMENT_INDEX','SEGMENT_COUNT','CALCULATED_RENT','RENT_OVERRIDE','RENT_OVERRIDE_BY','RENT_OVERRIDE_AT','RENT_OVERRIDE_NOTE','REMINDER_SENT','CANCEL_DATE','CANCEL_REASON','CANCELLED_BY','DEPOSIT_TREATMENT','RENT_TREATMENT','ORIGINAL_AMOUNT','PAYMENT_ID','AMOUNT_LOCKED','MANUAL_AMOUNT','PAYMENT_CURRENCY','ACTION_ID','IDEMPOTENCY_KEY','EXTRA_ROOM_FEE','TENANCY_ID','DEPOSIT_PAYMENT_ID','DEPOSIT_ACTION_ID','BOND_ID','LIFECYCLE','INSPECTION_COMPLETED','VIEWING_ID','SOURCE','PAYMENT_TYPE','BOND_REFERENCE']){
     n=stripNoteMarker(n,key);
   }
   return n.trim();
@@ -3509,7 +3528,7 @@ function renderChrome(){
   const ap=$('#add-property-tab');if(ap)ap.onclick=()=>openAddProperty();
 }
 function setPage(p){
- if(p!=='income')state.incomeCompare='property';
+ if(p!=='income'){state.incomeCompare='property';state.rentFriday=null;}
  state.page=p;
  const names={overview:'Overview',tenants:'Tenants',viewings:'Inspections',rooms:'Room Profiles',availability:'Availability',payments:'Payments',income:'Income',bonds:'Bond & Refund',pricing:'Price History',staff:'Staff Access',history:'History'};
  $('#title').textContent=names[p]||'Rental PM';
@@ -3576,10 +3595,90 @@ function rentalIncomeSummary(propertyId=state.propertyId,asOf=today()){
   const annual=days>=28?scaleIncome(since(windowStart),365/days):null;
   return {asOf,allTime:incomeTotals(payments),undated,receipts,year,month,week,annual,firstDate,windowStart,days};
 }
+// A dated rate is an agreed weekly price, independent of when the cash arrived.
+// Keep the live rate in the usual stay fields. Older periods end before "until".
+function rentPeriods(t){
+  try{
+    const rows=JSON.parse(parseNoteMarker(t?.notes,'RENT_HISTORY')||'[]');
+    return Array.isArray(rows)?rows.filter(p=>p?.from&&p.from<p.until&&Number.isFinite(p.weekly)&&p.weekly>=0):[];
+  }catch{return []}
+}
+function priorRentPeriod(t,date){
+  return rentPeriods(t).find(p=>p.from<=date&&date<p.until);
+}
+// The booking note is common to all allocations. Keep these fields local to one stay.
+function withOccupancyNotes(notes,old,row,coOccupant,asOf=today()){
+  const companion=Number(row.people_count)>1?String(coOccupant||'').trim():'';
+  notes=upsertNoteMarker(notes,'CO_OCCUPANT',companion);
+  let history=parseNoteMarker(old?.notes,'RENT_HISTORY');
+  if(old&&old.check_in===row.check_in&&Number(old.room_id)===Number(row.room_id)
+      &&old.check_in<asOf&&isOngoingStay(old)&&!isOperationallyClosed(old)
+      &&(Number(old.rent_amount)!==Number(row.rent_amount)||old.rent_period!==row.rent_period
+        ||Number(old.people_count||1)!==Number(row.people_count)||String(parseNoteMarker(old.notes,'CO_OCCUPANT')||'')!==companion)){
+    const periods=rentPeriods(old);
+    const from=periods.reduce((d,p)=>p.until>d?p.until:d,old.check_in);
+    if(from<asOf&&(!history||periods.length)){
+      const prior={from,until:asOf,weekly:weeklyEquivalentRent(old),people:Number(old.people_count||1)};
+      const other=parseNoteMarker(old.notes,'CO_OCCUPANT');
+      if(other)prior.companion=other;
+      history=JSON.stringify([...periods,prior]);
+    }
+  }
+  return upsertNoteMarker(notes,'RENT_HISTORY',history);
+}
+function roomOccupantName(t,date=today()){
+  const name=tenantBy(t.tenant_id)?.name||'Tenant';
+  const prior=priorRentPeriod(t,date);
+  const other=prior?prior.companion:parseNoteMarker(t.notes,'CO_OCCUPANT');
+  const count=Number(prior?.people??t.people_count??1);
+  if(count<2)return name;
+  return other?name+' & '+other:name+' · '+count+' people';
+}
+function roomWeeklyRent(stays,date){
+  // Multiple rows can describe one room. Count explicit shared prices once,
+  // independent shares once each, and simultaneous rooms on the same booking separately.
+  const rows=dedupeRoomStayRows(stays).sort((a,b)=>Number(a.id)-Number(b.id));
+  const people=new Map();
+  for(const t of rows){
+    const key=t.tenant_id??('stay-'+t.id);
+    if(!people.has(key))people.set(key,t);
+  }
+  const members=[...people.values()];
+  const shared=members.find(t=>Number(t.shared_rent_total)>0);
+  const priced=shared?[shared]:members;
+  const cents=priced.reduce((total,t)=>{
+    const prior=priorRentPeriod(t,date);
+    const rate=prior?.weekly??weeklyEquivalentRent(shared?{...t,rent_amount:t.shared_rent_total}:t);
+    return total+Math.round(rate*100);
+  },0);
+  return {amount:cents/100,members};
+}
 function contractedWeeklyRentRoll(){
-  return scopedTenancies()
-    .filter(t=>tenancyKind(t)==='current'&&!isCancelledOrNoShow(t)&&isPaymentGroupPrimary(t))
-    .reduce((s,t)=>s+weeklyEquivalentRent(t),0);
+  const date=today();
+  return currentPropertyRooms().reduce((sum,r)=>{
+    const row=roomWeeklyRent(currentOccupantsForRoom(r.id,date),date);
+    return sum+Math.round(row.amount*100);
+  },0)/100;
+}
+function fridayRentSummary(propertyId,date){
+  // Friday night uses the booked date, including arrivals later that day.
+  // Completed stays may only describe a bounded period in the past.
+  const asOf=today(),byRoom=new Map();
+  for(const t of scopedTenancies(propertyId)){
+    const end=effectiveOccupancyEnd(t);
+    if(!t.check_in||t.check_in>date||(end&&end<=date)||isAdminVoided(t)||isCancelledOrNoShow(t))continue;
+    if(isOperationallyClosed(t)&&(!end||date>=asOf))continue;
+    const id=Number(t.room_id);
+    if(!byRoom.has(id))byRoom.set(id,[]);
+    byRoom.get(id).push(t);
+  }
+  const rooms=state.rooms.filter(r=>Number(r.property_id)===Number(propertyId))
+    .sort(compareRoomsNatural).map(r=>{
+      const roomId=Number(r.id);
+      const {amount,members}=roomWeeklyRent(byRoom.get(roomId)||[],date);
+      return {roomId,amount,names:members.map(t=>roomOccupantName(t,date))};
+    });
+  return {date,rooms,total:rooms.reduce((sum,r)=>sum+Math.round(r.amount*100),0)/100};
 }
 function actualRentalIncomeInRange(start,end,currency='AUD'){
   const {receipts}=rentalIncomeSummary();
@@ -3731,7 +3830,7 @@ function overviewPage(){
       return `Checkout: ${fmtDate(end)}${tm}`;
     }).filter(Boolean).join('<br>'):'';
     const occupantLabel=cur.length
-      ?cur.map(t=>esc(tenantBy(t.tenant_id)?.name||'Tenant')).join(' + ')
+      ?cur.map(t=>esc(roomOccupantName(t))).join(' + ')
       :'<span class="muted">Vacant</span>';
     const checkInLine=cur.length
       ?cur.map(t=>`Check-in: ${fmtDate(t.check_in)}${t.check_in_time?` ${esc(normalizeClock(t.check_in_time).slice(0,5))}`:''}`).join('<br>')
@@ -4045,7 +4144,7 @@ function viewingPeopleLabel(v){
 function vacancyCardHtml(r,summary){
   const cur=summary.current||[];
   const next=summary.next;
-  const occupantNames=cur.map(t=>tenantBy(t.tenant_id)?.name||'Tenant');
+  const occupantNames=cur.map(t=>roomOccupantName(t));
   const occLine=cur.length
     ?`<div class="vacancy-occ">Current occupant: <b>${esc(occupantNames.join(' + '))}</b></div>`
     :`<div class="vacancy-occ muted">Current occupant: Available / Vacant</div>`;
@@ -4446,6 +4545,37 @@ function incomeGroups(receipts,mode){
     return {key,label,total:incomeTotals(groups.get(key))};
   });
 }
+function fridayRentPanel(asOf,compare){
+  const current=addDays(weekBounds(asOf).start,4);
+  const date=state.rentFriday||current;
+  const properties=compare?state.properties:[property()].filter(Boolean);
+  const reports=properties.map(p=>({name:p.name,...fridayRentSummary(p.id,date)}));
+  const total=reports.reduce((s,r)=>s+Math.round(r.total*100),0)/100;
+  const amount=n=>incomeMoney({AUD:n,CNY:0});
+  const rooms=reports.map(report=>`
+    ${compare?`<div class="friday-subtotal"><span>${esc(report.name)}</span><span>${amount(report.total)} / week</span></div>`:''}
+    <div class="friday-rooms">${report.rooms.map(r=>`
+      <div class="friday-room${r.names.length?'':' vacant'}">
+        <div class="income-label">${esc(roomShortName(roomBy(r.roomId)))}</div>
+        <b>${amount(r.amount)}</b>
+        <div class="income-note">${r.names.length?esc(r.names.join(' + ')):'Vacant'}</div>
+      </div>`).join('')||'<div class="income-note">No rooms on this property</div>'}
+    </div>`).join('');
+  return `<section class="friday-rent" aria-label="Friday weekly rent">
+    <div class="friday-head">
+      <div><h3>Weekly rent · Friday ${fmtDate(date)}</h3>
+        <strong class="friday-total">${amount(total)}</strong> <span class="income-label">/ week</span>
+      </div>
+      <div class="friday-controls" role="group" aria-label="Select Friday">
+        <button type="button" class="btn ghost" data-rent-friday="-7" aria-label="Previous Friday">‹ Previous</button>
+        <button type="button" class="btn ghost" data-rent-friday="0" ${date===current?'disabled':''}>This week</button>
+        <button type="button" class="btn ghost" data-rent-friday="7" aria-label="Next Friday">Next ›</button>
+      </div>
+    </div>
+    ${rooms}
+    <div class="income-note">Weekly rates for rooms booked on Friday night. Vacant rooms add $0. Changing the Friday leaves receipts below unchanged.</div>
+  </section>`;
+}
 function incomePage(){
   const asOf=today(),now=parseLocalDateOnly(asOf);
   const compare=state.incomeCompare==='all'&&state.properties.length>1;
@@ -4459,21 +4589,22 @@ function incomePage(){
     </div>`:''}
   </section>`;
   const method=`<details class="income-method"><summary>How is income calculated?</summary>
+    <p>Friday shows the combined weekly price of all rooms booked that night, including Friday arrivals and excluding Friday departures. We convert nightly, multi-week and fixed prices to weekly rates. A shared room price counts once. Past Fridays use recorded price changes when available. Future Fridays depend on existing bookings.</p>
     <p>All time counts paid rent through today, including receipts without a date. Only dated receipts count towards YTD, the history and the annual estimate. Deposits and bonds are excluded. AUD and CNY are shown separately.</p>
     <p>After 28 days, we divide rent received by calendar days since the first receipt and multiply by 365. We include vacant days and use at most the latest 365 days. Advance payments can affect short periods.</p>
   </details>`;
   if(state.incomeUnavailable)return `<div class="income-page-only">${header}${incomeHighlights(null)}</div>`;
-  if(compare)return `<div class="income-page-only">${header}${incomeComparison(asOf)}${method}</div>`;
+  const friday=fridayRentPanel(asOf,compare);
+  if(compare)return `<div class="income-page-only">${header}${friday}${incomeComparison(asOf)}${method}</div>`;
   const s=rentalIncomeSummary(state.propertyId,asOf);
   const mode=state.incomeMode||'weekly',rows=incomeGroups(s.receipts,mode);
-  const average=scaleIncome(s.month,1/Math.max(1,now.getDate()/7));
   return `<div class="income-page-only">
     ${header}
+    ${friday}
     ${incomeHighlights(s)}
-    <section class="income-card-grid">
-      ${incomeCard('This week',s.week,`${fmtDate(weekBounds(asOf).start)} – ${fmtDate(asOf)}`)}
-      ${incomeCard('This month',s.month,now.toLocaleString('en-AU',{month:'long',year:'numeric'}))}
-      ${incomeCard('Average weekly rent',average,'Current month to date')}
+    <section class="income-card-grid received" aria-label="Rent received">
+      ${incomeCard('Rent received this week',s.week,`${fmtDate(weekBounds(asOf).start)} – ${fmtDate(asOf)}`)}
+      ${incomeCard('Rent received this month',s.month,now.toLocaleString('en-AU',{month:'long',year:'numeric'}))}
     </section>
     ${method}
     <section class="panel income-history">
@@ -4761,6 +4892,14 @@ function render(){
   $$('.refund-from-action').forEach(b=>b.onclick=()=>openRefundForTenancy(Number(b.dataset.tenancy)));
   $$('.view-action-history').forEach(b=>b.onclick=()=>openPaymentActionHistory(b.dataset.action));
   $$('[data-income-scope]').forEach(b=>b.onclick=()=>{state.incomeCompare=b.dataset.incomeScope;render()});
+  $$('[data-rent-friday]').forEach(b=>b.onclick=()=>{
+    const step=Number(b.dataset.rentFriday);
+    const current=addDays(weekBounds(today()).start,4);
+    const date=step?addDays(state.rentFriday||current,step):current;
+    state.rentFriday=date===current?null:date;
+    render();
+    $$(`[data-rent-friday="${step||7}"]`)[0]?.focus();
+  });
   $$('[data-imode]').forEach(b=>b.onclick=()=>{state.incomeMode=b.dataset.imode;render()});
   const inv=$('#invite-staff');if(inv)inv.onclick=()=>{document.querySelector('#invite-form').reset();$('#invite-note').classList.add('hidden');$('#invite-error').classList.add('hidden');$('#invite-dialog').showModal()};
   $$('.delete-staff').forEach(b=>b.onclick=()=>deleteStaff(b.dataset.user));
@@ -5077,6 +5216,8 @@ function editAllocationCardHtml(idx,rooms,data={}){
       </select></label>
       <label>Payment cycle<select class="seg-payment-cycle" ${historical?'disabled':''}><option value="">—</option><option value="1" ${Number(data.payment_cycle_weeks)===1?'selected':''}>Every 1 week</option><option value="2" ${Number(data.payment_cycle_weeks)===2?'selected':''}>Every 2 weeks</option><option value="4" ${Number(data.payment_cycle_weeks)===4?'selected':''}>Every 4 weeks</option></select></label>
       <label>People count<input class="seg-people" type="number" min="1" value="${esc(data.people_count||1)}" ${historical?'disabled':''}></label>
+      <label class="co-name${Number(data.people_count||1)>1?'':' hidden'}">Also staying (optional)<input class="seg-companion" maxlength="100" value="${esc(parseNoteMarker(data.notes,'CO_OCCUPANT')||'')}" ${historical?'disabled':''}></label>
+      ${!historical&&tid&&data.check_in<today()&&!data.check_out?`<div class="muted small" style="grid-column:1/-1">Weekly rent and occupant changes apply to Friday reports from today. Earlier Fridays keep the previous rate.</div>`:''}
       <label>Manual override (optional)<input class="seg-rent-override" type="number" step="0.01" min="0" placeholder="Leave blank" value="${meta.override!=null?esc(meta.override):(data.rent_override!=null?esc(data.rent_override):'')}" ${historical?'disabled':''}></label>
       <label>Override note<input class="seg-rent-override-note" placeholder="Reason (optional)" value="${esc(meta.overrideNote||data.rent_override_note||'')}" ${historical?'disabled':''}></label>
     </div>
@@ -5084,6 +5225,8 @@ function editAllocationCardHtml(idx,rooms,data={}){
 }
 function bindEditAllocationCard(card){
   if(!card)return;
+  const people=card.querySelector('.seg-people');
+  if(people)people.oninput=()=>card.querySelector('.co-name')?.classList.toggle('hidden',Number(people.value)<=1);
   const ongoing=card.querySelector('.seg-ongoing');
   const syncOngoing=()=>{
     const on=!!ongoing?.checked;
@@ -5165,6 +5308,7 @@ function collectEditAllocationsFromForm(){
       rent_period,
       payment_cycle_weeks,
       people_count:Number(card.querySelector('.seg-people')?.value||1),
+      companion:card.querySelector('.seg-companion')?.value||'',
       rent_override:overrideRaw!==''&&overrideRaw!=null?Number(overrideRaw):null,
       rent_override_note:card.querySelector('.seg-rent-override-note')?.value||''
     };
@@ -6950,8 +7094,9 @@ $('#tenancy-form').onsubmit=async e=>{
         status,
         notes
       };
+      const old=s.id?state.tenancies.find(x=>Number(x.id)===Number(s.id)):null;
+      row.notes=withOccupancyNotes(row.notes,old,row,s.companion);
       if(s.id){
-        const old=state.tenancies.find(x=>Number(x.id)===Number(s.id));
         await patch('tenancies',`id=eq.${s.id}`,row);
         savedIds.push(Number(s.id));
         const changed=old&&(String(old.room_id)!==String(row.room_id)||String(old.check_in||'')!==String(row.check_in||'')||String(old.check_out||'')!==String(row.check_out||'')||String(old.rent_amount||'')!==String(row.rent_amount||''));
